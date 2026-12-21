@@ -264,7 +264,14 @@ internal sealed partial class RunPilotController
             SetStatus("waiting");
             return;
         }
-        if (RunPilotSettingsStore.Current.PlayerChoosesEvents && !eventModel.IsFinished)
+        if (eventModel.IsFinished)
+        {
+            SetStatus("event", $"{eventModel.Id.Entry} · 离开事件");
+            if (TryMarkAction($"event-proceed:{eventModel.Id.Entry}", 900))
+                RunPilotNativeActions.ProceedEvent(eventModel);
+            return;
+        }
+        if (RunPilotSettingsStore.Current.PlayerChoosesEvents)
         {
             SetStatus("event_wait", eventModel.Id.Entry);
             return;

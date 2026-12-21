@@ -92,6 +92,15 @@ internal static class RunPilotNativeActions
         return await purchase.WaitAsync(TimeSpan.FromSeconds(20), token);
     }
 
+    public static bool ProceedEvent(EventModel eventModel)
+    {
+        if (!eventModel.IsFinished)
+            return false;
+        NEventRoom.Proceed();
+        Entry.Logger.Info($"[RunPilot] EVENT_PROCEED id={eventModel.Id.Entry}");
+        return true;
+    }
+
     public static void ChooseEvent(EventModel eventModel, int index)
     {
         EventOption option = eventModel.CurrentOptions[index];
