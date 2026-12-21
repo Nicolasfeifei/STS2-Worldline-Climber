@@ -1,0 +1,352 @@
+using CombatSolver.RunPilot.Data;
+using CombatSolver.RunPilot.Policy;
+using EventOption = CombatSolver.RunPilot.Policy.EventOption;
+
+if (args.Contains("--sync", StringComparer.OrdinalIgnoreCase))
+{
+    string directory = Path.Combine(Path.GetTempPath(), "runpilot-sync-" + Guid.NewGuid().ToString("N"));
+    try
+    {
+        using var store = new CodexDataStore(directory);
+        CodexSyncResult result = await store.SyncAsync("IRONCLAD");
+        if (!result.Success)
+            throw new InvalidOperationException(result.Error);
+        CodexCharacterCache cache = result.Snapshot.ForCharacter("ironclad")
+            ?? throw new InvalidOperationException("Missing character cache");
+        Console.WriteLine($"[PASS] Codex live sync: cards={cache.Cards.Rows.Count}, relics={cache.Relics.Rows.Count}, " +
+                          $"upgrades={cache.Upgrades.Rows.Count}, shops={result.Snapshot.Global?.Shops.Rows.Count}, " +
+                          $"events={result.Snapshot.Global?.Events.Rows.Count}, campfires={result.Snapshot.Global?.Campfires.Rows.Count}, " +
+                          $"event_definitions={result.Snapshot.Global?.EventDefinitions.Count}");
+        return 0;
+    }
+    finally
+    {
+        if (Directory.Exists(directory)) Directory.Delete(directory, true);
+    }
+}
+
+var tests = new (string Name, Func<Task> Run)[]
+{
+    ("低战损路线优先", () => Sync(TestLowDamageRoute)),
+    ("致命精英回避", () => Sync(TestFatalEliteAvoidance)),
+    ("低血篝火路线价值", () => Sync(TestCampfireRoute)),
+    ("路线上限与确定性", () => Sync(TestRouteCapAndDeterminism)),
+    ("社区样本量收缩", () => Sync(TestShrinkage)),
+    ("卡组需求影响选牌", () => Sync(TestDeckNeeds)),
+    ("诅咒奖励可跳过", () => Sync(TestSkipCurse)),
+    ("低价值高费牌可跳过", () => Sync(TestSkipLowValue)),
+    ("未知事件暂停", () => Sync(TestUnknownEvent)),
+    ("已知事件统计选择", () => Sync(TestKnownEvent)),
+    ("事件效果资料离线兜底", () => Sync(TestEventDefinitionFallback)),
+    ("事件效果结合当前生命", () => Sync(TestEventDefinitionHpAware)),
+    ("篝火休息与锻造", () => Sync(TestCampfireChoices)),
+    ("商店金币不足", () => Sync(TestShopGold)),
+    ("商店诅咒删牌可执行", () => Sync(TestShopRemoval)),
+    ("商店遗物优先于普通删牌", () => Sync(TestShopRelicPriority)),
+    ("嫩草持有者不购买药水", () => Sync(TestDelicateFrondShop)),
+    ("Codex 缓存往返", TestCacheRoundTrip),
+    ("Codex 坏缓存恢复", TestCorruptCache),
+};
+
+int failures = 0;
+foreach (var (name, run) in tests)
+{
+    try
+    {
+        await run();
+        Console.WriteLine($"[PASS] {name}");
+    }
+    catch (Exception ex)
+    {
+        failures++;
+        Console.WriteLine($"[FAIL] {name}: {ex.Message}");
+    }
+}
+Console.WriteLine($"{tests.Length - failures}/{tests.Length} tests passed");
+return failures == 0 ? 0 : 1;
+
+static Task Sync(Action action)
+{
+    action();
+    return Task.CompletedTask;
+}
+
+static void True(bool condition, string message)
+{
+    if (!condition) throw new InvalidOperationException(message);
+}
+
+static void Equal<T>(T expected, T actual, string message)
+{
+    if (!EqualityComparer<T>.Default.Equals(expected, actual))
+        throw new InvalidOperationException($"{message}: expected={expected}, actual={actual}");
+}
+
+static CardState Card(string id, CardType type = CardType.Attack, bool upgraded = false)
+    => new(id, type, type == CardType.Power ? CardRarity.Rare : CardRarity.Common, 1, [], upgraded);
+
+static RunStateSummary Run(int hp = 80, int gold = 200, IReadOnlyList<CardState>? deck = null)
+    => new("IRONCLAD", 1, hp, 100, gold, deck ?? [Card("STRIKE"), Card("DEFEND", CardType.Skill)], []);
+
+static MapNode N(string id, int row, int column, MapNodeKind kind, bool available = false, params string[] next)
+    => new(id, new MapCoordinate(1, row, column), kind, next, available);
+
+static void TestLowDamageRoute()
+{
+    RunMap map = new(1,
+    [
+        N("A", 0, 0, MapNodeKind.Combat, true, "BOSS"),
+        N("B", 0, 1, MapNodeKind.Combat, true, "BOSS"),
+        N("BOSS", 1, 0, MapNodeKind.Boss),
+    ]);
+    DecisionResult decision = RoutePlanner.ChooseRoute(Run(), map, new Dictionary<string, double>
+    {
+        ["A"] = 25, ["B"] = 2, ["BOSS"] = 0,
+    });
+    Equal("B", decision.SelectedId, "应选择预报战损更低的起点");
+}
+
+static void TestFatalEliteAvoidance()
+{
+    RunMap map = new(1,
+    [
+        N("SAFE", 0, 0, MapNodeKind.Combat, true, "BOSS"),
+        N("RISK", 0, 1, MapNodeKind.Elite, true, "BOSS"),
+        N("BOSS", 1, 0, MapNodeKind.Boss),
+    ]);
+    DecisionResult decision = RoutePlanner.ChooseRoute(Run(hp: 12), map, new Dictionary<string, double>
+    {
+        ["SAFE"] = 2, ["RISK"] = 20, ["BOSS"] = 0,
+    });
+    Equal("SAFE", decision.SelectedId, "应回避导致预计死亡的精英路线");
+}
+
+static void TestCampfireRoute()
+{
+    RunMap map = new(1,
+    [
+        N("FIGHT", 0, 0, MapNodeKind.Combat, true, "BOSS"),
+        N("REST", 0, 1, MapNodeKind.Campfire, true, "BOSS"),
+        N("BOSS", 1, 0, MapNodeKind.Boss),
+    ]);
+    DecisionResult decision = RoutePlanner.ChooseRoute(Run(hp: 25), map, new Dictionary<string, double>
+    {
+        ["FIGHT"] = 20, ["BOSS"] = 0,
+    });
+    Equal("REST", decision.SelectedId, "低血时应重视篝火回复");
+}
+
+static void TestRouteCapAndDeterminism()
+{
+    List<MapNode> nodes = [];
+    for (int start = 0; start < 5; start++)
+    {
+        string startId = $"S{start}-0-0";
+        nodes.Add(N(startId, 0, start, MapNodeKind.Combat, true, $"S{start}-1-0", $"S{start}-1-1"));
+        for (int depth = 1; depth < 8; depth++)
+        {
+            for (int column = 0; column < (1 << depth); column++)
+            {
+                string id = $"S{start}-{depth}-{column}";
+                string[] next = depth == 7
+                    ? []
+                    : [$"S{start}-{depth + 1}-{column * 2}", $"S{start}-{depth + 1}-{column * 2 + 1}"];
+                nodes.Add(N(id, depth, column, depth == 7 ? MapNodeKind.Boss : MapNodeKind.Combat, false, next));
+            }
+        }
+    }
+    RunMap map = new(1, nodes);
+    var first = RoutePlanner.EnumerateRoutes(map);
+    var second = RoutePlanner.EnumerateRoutes(map);
+    Equal(RoutePlanner.MaxRoutes, first.Count, "路线枚举必须封顶");
+    True(first.Select(x => string.Join("/", x)).SequenceEqual(second.Select(x => string.Join("/", x))),
+        "同一地图的枚举顺序必须确定");
+}
+
+static void TestShrinkage()
+{
+    Equal(0d, CommunityStatistics.Shrink(100, 0, 0), "零样本应回到基线");
+    Equal(50d, CommunityStatistics.Shrink(100, 0, 200, 200), "样本与先验相等时应收缩一半");
+}
+
+static void TestDeckNeeds()
+{
+    List<CardState> deck = Enumerable.Range(0, 8).Select(i => Card($"SKILL{i}", CardType.Skill)).ToList();
+    RunStateSummary run = Run(deck: deck);
+    DecisionResult decision = CardPolicy.ChooseCardReward(run,
+        [Card("NEW_SKILL", CardType.Skill), Card("NEW_ATTACK", CardType.Attack)], allowSkip: false);
+    Equal("NEW_ATTACK", decision.SelectedId, "技能过多时应补充攻击");
+}
+
+static void TestSkipCurse()
+{
+    DecisionResult decision = CardPolicy.ChooseCardReward(Run(),
+        [new("BAD_CURSE", CardType.Curse, CardRarity.Curse, 1, [])]);
+    Equal(CardPolicy.SkipId, decision.SelectedId, "只有诅咒时应跳过");
+}
+
+static void TestSkipLowValue()
+{
+    DecisionResult decision = CardPolicy.ChooseCardReward(Run(),
+        [new CardState("DEAD_WEIGHT", CardType.Unknown, CardRarity.Common, 4, [])]);
+    Equal(CardPolicy.SkipId, decision.SelectedId, "低价值高费牌应允许跳过");
+}
+
+static void TestUnknownEvent()
+{
+    DecisionResult decision = EventPolicy.ChooseEvent(Run(), "UNKNOWN_EVENT",
+        [new EventOption("RISKY")]);
+    Equal(DecisionStatus.RequiresHuman, decision.Status, "未知事件不能乱选");
+}
+
+static void TestKnownEvent()
+{
+    CodexSnapshot snapshot = SnapshotWithEvents(
+        new CodexEventMetric { EventId = "EVENT", Option = "A", Chosen = 1000, WinRate = 30, Lift = -2, Share = 50 },
+        new CodexEventMetric { EventId = "EVENT", Option = "B", Chosen = 1000, WinRate = 45, Lift = 3, Share = 50 });
+    DecisionResult decision = EventPolicy.ChooseEvent(Run(), "EVENT",
+        [new EventOption("A"), new EventOption("B")], snapshot);
+    Equal("B", decision.SelectedId, "应选择同事件中表现更好的选项");
+}
+
+static void TestEventDefinitionFallback()
+{
+    CodexSnapshot snapshot = new(global: new CodexGlobalCache
+    {
+        EventDefinitions =
+        [
+            new CodexEventDefinition
+            {
+                Id = "EVENT",
+                Options =
+                [
+                    new CodexEventOptionDefinition { Id = "TAKE", Description = "Gain a random Relic" },
+                    new CodexEventOptionDefinition { Id = "CURSE", Description = "Gain a Curse" },
+                ],
+            },
+        ],
+    });
+    DecisionResult decision = EventPolicy.ChooseEvent(Run(), "EVENT",
+        [new EventOption("TAKE"), new EventOption("CURSE")], snapshot);
+    Equal("TAKE", decision.SelectedId, "没有统计时应按事件效果选择遗物而不是诅咒");
+}
+
+static void TestEventDefinitionHpAware()
+{
+    CodexSnapshot snapshot = new(global: new CodexGlobalCache
+    {
+        EventDefinitions =
+        [
+            new CodexEventDefinition
+            {
+                Id = "EVENT",
+                Options =
+                [
+                    new CodexEventOptionDefinition { Id = "HEAL", Description = "Recover 30 HP" },
+                    new CodexEventOptionDefinition { Id = "GOLD", Description = "Gain 100 Gold" },
+                ],
+            },
+        ],
+    });
+    DecisionResult lowHp = EventPolicy.ChooseEvent(Run(hp: 20), "EVENT",
+        [new EventOption("HEAL"), new EventOption("GOLD")], snapshot);
+    DecisionResult fullHp = EventPolicy.ChooseEvent(Run(hp: 100), "EVENT",
+        [new EventOption("HEAL"), new EventOption("GOLD")], snapshot);
+    Equal("HEAL", lowHp.SelectedId, "低血时应重视事件回血");
+    Equal("GOLD", fullHp.SelectedId, "满血时不应为无效回血放弃金币");
+}
+
+static void TestCampfireChoices()
+{
+    DecisionResult rest = CampfirePolicy.ChooseCampfire(Run(hp: 20), ["HEAL", "SMITH"]);
+    DecisionResult smith = CampfirePolicy.ChooseCampfire(Run(hp: 90), ["HEAL", "SMITH"]);
+    Equal("HEAL", rest.SelectedId, "低血应休息");
+    Equal("SMITH", smith.SelectedId, "高血应锻造");
+}
+
+static void TestShopGold()
+{
+    RunStateSummary run = Run(gold: 0);
+    DecisionResult decision = ShopPolicy.ChoosePurchase(run,
+        [new ShopItem("EXPENSIVE", ShopItemKind.Card, 100, Card("EXPENSIVE"))], goldReserve: 0);
+    Equal(DecisionStatus.NoAction, decision.Status, "金币不足不能购买");
+}
+
+static void TestShopRemoval()
+{
+    RunStateSummary run = Run(gold: 200, deck: [Card("STRIKE"), Card("HEAVY_CURSE", CardType.Curse)]);
+    DecisionResult decision = ShopPolicy.ChoosePurchase(run,
+        [new ShopItem("CARD_REMOVAL", ShopItemKind.CardRemoval, 75)], goldReserve: 0);
+    Equal(DecisionStatus.Execute, decision.Status, "诅咒卡组应值得购买删牌");
+    Equal("CARD_REMOVAL", decision.SelectedId, "应选择删牌货架");
+}
+
+static void TestShopRelicPriority()
+{
+    RunStateSummary run = Run(gold: 400);
+    DecisionResult decision = ShopPolicy.ChoosePurchase(run,
+        [
+            new ShopItem("CARD_REMOVAL", ShopItemKind.CardRemoval, 75),
+            new ShopItem("GOOD_RELIC", ShopItemKind.Relic, 150,
+                Relic: new RelicState("GOOD_RELIC", RelicRarity.Rare, [])),
+        ], goldReserve: 0);
+    Equal("GOOD_RELIC", decision.SelectedId, "普通基础删牌不应挤掉高价值遗物");
+}
+
+static void TestDelicateFrondShop()
+{
+    RunStateSummary run = Run(gold: 400) with
+    {
+        Relics = [new RelicState("DELICATE_FROND", RelicRarity.Ancient, [])],
+    };
+    DecisionResult decision = ShopPolicy.ChoosePurchase(run,
+        [new ShopItem("POTION", ShopItemKind.Potion, 50)], goldReserve: 0);
+    Equal(DecisionStatus.NoAction, decision.Status, "嫩草每场补满药水时不应再买普通药水");
+}
+
+static CodexSnapshot SnapshotWithEvents(params CodexEventMetric[] rows)
+    => new(global: new CodexGlobalCache { Events = new CodexEventsResponse { Rows = rows } });
+
+static async Task TestCacheRoundTrip()
+{
+    string directory = Path.Combine(Path.GetTempPath(), "runpilot-tests-" + Guid.NewGuid().ToString("N"));
+    try
+    {
+        using (var store = new CodexDataStore(directory))
+        {
+            CodexCharacterCache character = new()
+            {
+                Character = "IRONCLAD",
+                Cards = new CodexCardsResponse { Rows = [new CodexCardMetric { Id = "STRIKE", Picks = 10 }] },
+            };
+            await store.SaveAsync(new CodexSnapshot(
+                [new KeyValuePair<string, CodexCharacterCache>(character.Character, character)]));
+        }
+        using (var store = new CodexDataStore(directory))
+        {
+            CodexSnapshot loaded = await store.LoadAsync();
+            Equal("STRIKE", loaded.ForCharacter("ironclad")!.Cards.Rows[0].Id, "缓存应保留角色卡牌数据");
+        }
+    }
+    finally
+    {
+        if (Directory.Exists(directory)) Directory.Delete(directory, true);
+    }
+}
+
+static async Task TestCorruptCache()
+{
+    string directory = Path.Combine(Path.GetTempPath(), "runpilot-tests-" + Guid.NewGuid().ToString("N"));
+    try
+    {
+        Directory.CreateDirectory(directory);
+        await File.WriteAllTextAsync(Path.Combine(directory, "codex-cache.json"), "{broken");
+        using var store = new CodexDataStore(directory);
+        CodexSnapshot loaded = await store.LoadAsync();
+        Equal(0, loaded.Characters.Count, "坏缓存应回退为空快照");
+    }
+    finally
+    {
+        if (Directory.Exists(directory)) Directory.Delete(directory, true);
+    }
+}
