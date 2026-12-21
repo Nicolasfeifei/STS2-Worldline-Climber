@@ -7,9 +7,9 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="$(MSBuildThisFileDirectory)../../../src/RunPilot/Policy/**/*.cs"
+    <Compile Include="$(CombatSolverRepositoryRoot)src/RunPilot/Policy/**/*.cs"
              Link="Policy/%(RecursiveDir)%(Filename)%(Extension)" />
-    <Compile Include="$(MSBuildThisFileDirectory)../../../src/RunPilot/Data/**/*.cs"
+    <Compile Include="$(CombatSolverRepositoryRoot)src/RunPilot/Data/**/*.cs"
              Link="Data/%(RecursiveDir)%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>

@@ -12,7 +12,7 @@ import sys
 import xml.etree.ElementTree as ET
 
 ROOT=Path(__file__).resolve().parents[2]
-CATEGORIES={'build','release','testing','replay','search','performance','inspection','community'}
+CATEGORIES={'build','release','testing','replay','search','performance','inspection','community','runpilot'}
 
 
 def main():
