@@ -27,6 +27,7 @@ public static class CampfirePolicy
         var averageShare = rows.Count == 0 ? 0d : 100d / rows.Count;
         var lowHp = run.HpRatio < 0.35d;
         var canSmith = run.Deck.Any(card => !card.Upgraded && card.Type is not CardType.Curse and not CardType.Status);
+        var worthwhileSmith = UpgradePolicy.HasWorthwhileUpgrade(run);
         var evaluations = options.Select(option =>
         {
             var metric = rows.FirstOrDefault(row => string.Equals(row.Choice, option, StringComparison.OrdinalIgnoreCase));
@@ -34,8 +35,8 @@ public static class CampfirePolicy
             string reason;
             if (metric is null)
             {
-                score = -10_000d;
-                reason = "无篝火统计；只有明确的低血 HEAL 或默认 SMITH 规则可覆盖未知数据。";
+                score = option is "HEAL" or "SMITH" ? 50d : -10_000d;
+                reason = "无社区统计，使用明确的休息/锻造规则。";
             }
             else
             {
@@ -63,10 +64,15 @@ public static class CampfirePolicy
             }
             else if (string.Equals(option, "SMITH", StringComparison.OrdinalIgnoreCase))
             {
-                if (!lowHp && canSmith)
+                if (!lowHp && worthwhileSmith)
                 {
                     score += 1_000d;
-                    reason += " 非低血且存在可升级牌，默认优先 SMITH。";
+                    reason += " 非低血且存在非打击/防御类有效升级，优先 SMITH。";
+                }
+                else if (!canSmith || !worthwhileSmith)
+                {
+                    score -= 500d;
+                    reason += " 只有初始打击/防御兜底或没有可升级牌，不强制锻造。";
                 }
             }
 
@@ -76,8 +82,8 @@ public static class CampfirePolicy
         var ranked = PolicyText.Rank(evaluations);
         var best = ranked[0];
         var bestIsKnown = rows.Any(row => string.Equals(row.Choice, best.Id, StringComparison.OrdinalIgnoreCase));
-        var bestIsForced = (lowHp && string.Equals(best.Id, "HEAL", StringComparison.OrdinalIgnoreCase)) ||
-                           (!lowHp && canSmith && string.Equals(best.Id, "SMITH", StringComparison.OrdinalIgnoreCase));
+        var bestIsForced = string.Equals(best.Id, "HEAL", StringComparison.OrdinalIgnoreCase) ||
+                           (!lowHp && worthwhileSmith && string.Equals(best.Id, "SMITH", StringComparison.OrdinalIgnoreCase));
         if (!bestIsKnown && !bestIsForced)
         {
             return new DecisionResult(

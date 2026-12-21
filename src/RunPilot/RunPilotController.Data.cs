@@ -51,7 +51,10 @@ internal sealed partial class RunPilotController
         string character = RunPilotGame.CharacterId(run);
         CodexCharacterCache? cache = Codex.ForCharacter(character);
         bool stale = cache == null
-            || DateTimeOffset.UtcNow - cache.SyncedAt > TimeSpan.FromHours(settings.AutoSyncHours);
+            || DateTimeOffset.UtcNow - cache.SyncedAt > TimeSpan.FromHours(settings.AutoSyncHours)
+            || Codex.Global == null
+            || Codex.Global.EventDefinitions.Count == 0
+            || Codex.Global.CardDefinitions.Count == 0;
         if (stale)
             StartWikiSync(force: false);
     }

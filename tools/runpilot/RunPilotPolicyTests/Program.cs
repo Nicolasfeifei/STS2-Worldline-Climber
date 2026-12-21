@@ -1,3 +1,4 @@
+using System.Text.Json;
 using CombatSolver.RunPilot.Data;
 using CombatSolver.RunPilot.Policy;
 using EventOption = CombatSolver.RunPilot.Policy.EventOption;
@@ -16,7 +17,8 @@ if (args.Contains("--sync", StringComparer.OrdinalIgnoreCase))
         Console.WriteLine($"[PASS] Codex live sync: cards={cache.Cards.Rows.Count}, relics={cache.Relics.Rows.Count}, " +
                           $"upgrades={cache.Upgrades.Rows.Count}, shops={result.Snapshot.Global?.Shops.Rows.Count}, " +
                           $"events={result.Snapshot.Global?.Events.Rows.Count}, campfires={result.Snapshot.Global?.Campfires.Rows.Count}, " +
-                          $"event_definitions={result.Snapshot.Global?.EventDefinitions.Count}");
+                          $"event_definitions={result.Snapshot.Global?.EventDefinitions.Count}, " +
+                          $"card_definitions={result.Snapshot.Global?.CardDefinitions.Count}");
         return 0;
     }
     finally
@@ -33,6 +35,11 @@ var tests = new (string Name, Func<Task> Run)[]
     ("路线上限与确定性", () => Sync(TestRouteCapAndDeterminism)),
     ("社区样本量收缩", () => Sync(TestShrinkage)),
     ("卡组需求影响选牌", () => Sync(TestDeckNeeds)),
+    ("核心能力牌优先于打击升级", () => Sync(TestUpgradePowerBeforeStrike)),
+    ("普通有效牌优先于打击升级", () => Sync(TestUpgradeCommonBeforeStrike)),
+    ("升级减费差值进入敲位", () => Sync(TestUpgradeCostReduction)),
+    ("升级 Elo 主导同档牌排序", () => Sync(TestUpgradeElo)),
+    ("只有打击防御时优先防御", () => Sync(TestStarterUpgradeFallback)),
     ("诅咒奖励可跳过", () => Sync(TestSkipCurse)),
     ("低价值高费牌可跳过", () => Sync(TestSkipLowValue)),
     ("未知事件暂停", () => Sync(TestUnknownEvent)),
@@ -40,6 +47,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("事件效果资料离线兜底", () => Sync(TestEventDefinitionFallback)),
     ("事件效果结合当前生命", () => Sync(TestEventDefinitionHpAware)),
     ("篝火休息与锻造", () => Sync(TestCampfireChoices)),
+    ("只有兜底牌时不锻造打击", () => Sync(TestCampfireAvoidsStarterSmith)),
     ("商店金币不足", () => Sync(TestShopGold)),
     ("商店诅咒删牌可执行", () => Sync(TestShopRemoval)),
     ("商店遗物优先于普通删牌", () => Sync(TestShopRelicPriority)),
@@ -84,6 +92,11 @@ static void Equal<T>(T expected, T actual, string message)
 
 static CardState Card(string id, CardType type = CardType.Attack, bool upgraded = false)
     => new(id, type, type == CardType.Power ? CardRarity.Rare : CardRarity.Common, 1, [], upgraded);
+
+static CardState Starter(string id, CardType type)
+    => new(id, type, CardRarity.Starter, 1, []);
+
+static JsonElement J(string json) => JsonDocument.Parse(json).RootElement.Clone();
 
 static RunStateSummary Run(int hp = 80, int gold = 200, IReadOnlyList<CardState>? deck = null)
     => new("IRONCLAD", 1, hp, 100, gold, deck ?? [Card("STRIKE"), Card("DEFEND", CardType.Skill)], []);
@@ -178,6 +191,68 @@ static void TestDeckNeeds()
     Equal("NEW_ATTACK", decision.SelectedId, "技能过多时应补充攻击");
 }
 
+static void TestUpgradePowerBeforeStrike()
+{
+    CardState strike = Starter("STRIKE_IRONCLAD", CardType.Attack);
+    CardState demon = new("DEMON_FORM", CardType.Power, CardRarity.Rare, 3, []);
+    CodexSnapshot data = Definitions(
+        new CodexCardDefinition { Id = strike.Id, Upgrade = new() { ["damage"] = J("3") } },
+        new CodexCardDefinition { Id = demon.Id, Upgrade = new() { ["strengthpower"] = J("1") } });
+    DecisionResult decision = DeckPolicy.ChooseUpgrade(Run(deck: [strike, demon]), [strike, demon], data);
+    Equal("DEMON_FORM", decision.SelectedId, "核心成长能力牌必须优先于打击");
+}
+
+static void TestUpgradeCommonBeforeStrike()
+{
+    CardState strike = Starter("STRIKE_IRONCLAD", CardType.Attack);
+    CardState pommel = new("POMMEL_STRIKE", CardType.Attack, CardRarity.Common, 1, []);
+    CodexSnapshot data = Definitions(
+        new CodexCardDefinition { Id = strike.Id, Upgrade = new() { ["damage"] = J("3") } },
+        new CodexCardDefinition { Id = pommel.Id, Upgrade = new() { ["damage"] = J("2"), ["cards"] = J("1") } });
+    DecisionResult decision = DeckPolicy.ChooseUpgrade(Run(deck: [strike, pommel]), [strike, pommel], data);
+    Equal("POMMEL_STRIKE", decision.SelectedId, "带抽牌升级的有效普通牌应优先于打击");
+}
+
+static void TestUpgradeCostReduction()
+{
+    CardState barricade = new("BARRICADE", CardType.Power, CardRarity.Rare, 3, []);
+    CardState attack = new("LIGHT_ATTACK", CardType.Attack, CardRarity.Common, 1, []);
+    CodexSnapshot data = Definitions(
+        new CodexCardDefinition { Id = barricade.Id, Cost = 3, Upgrade = new() { ["cost"] = J("2") } },
+        new CodexCardDefinition { Id = attack.Id, Cost = 1, Upgrade = new() { ["damage"] = J("3") } });
+    DecisionResult decision = DeckPolicy.ChooseUpgrade(Run(deck: [barricade, attack]), [barricade, attack], data);
+    Equal("BARRICADE", decision.SelectedId, "核心牌减费差值应显著提高敲位");
+}
+
+static void TestUpgradeElo()
+{
+    CardState high = new("HIGH_ELO", CardType.Skill, CardRarity.Uncommon, 1, []);
+    CardState low = new("LOW_ELO", CardType.Skill, CardRarity.Uncommon, 1, []);
+    CodexCharacterCache character = new()
+    {
+        Character = "IRONCLAD",
+        Upgrades = new CodexUpgradesResponse
+        {
+            Rows =
+            [
+                new CodexUpgradeMetric { Id = high.Id, Elo = 1800, Picks = 1000, WinRate = 50 },
+                new CodexUpgradeMetric { Id = low.Id, Elo = 900, Picks = 1000, WinRate = 30 },
+            ],
+        },
+    };
+    CodexSnapshot data = new([new KeyValuePair<string, CodexCharacterCache>("IRONCLAD", character)]);
+    DecisionResult decision = DeckPolicy.ChooseUpgrade(Run(deck: [high, low]), [high, low], data);
+    Equal("HIGH_ELO", decision.SelectedId, "同档牌应由大样本升级 Elo 拉开顺序");
+}
+
+static void TestStarterUpgradeFallback()
+{
+    CardState strike = Starter("STRIKE_IRONCLAD", CardType.Attack);
+    CardState defend = Starter("DEFEND_IRONCLAD", CardType.Skill);
+    DecisionResult decision = DeckPolicy.ChooseUpgrade(Run(deck: [strike, defend]), [strike, defend]);
+    Equal("DEFEND_IRONCLAD", decision.SelectedId, "只有初始牌时也不能先敲打击");
+}
+
 static void TestSkipCurse()
 {
     DecisionResult decision = CardPolicy.ChooseCardReward(Run(),
@@ -264,6 +339,17 @@ static void TestCampfireChoices()
     Equal("SMITH", smith.SelectedId, "高血应锻造");
 }
 
+static void TestCampfireAvoidsStarterSmith()
+{
+    RunStateSummary run = Run(hp: 100, deck:
+    [
+        Starter("STRIKE_IRONCLAD", CardType.Attack),
+        Starter("DEFEND_IRONCLAD", CardType.Skill),
+    ]);
+    DecisionResult decision = CampfirePolicy.ChooseCampfire(run, ["HEAL", "SMITH"]);
+    Equal("HEAL", decision.SelectedId, "只有打击/防御兜底升级时不应强制锻造");
+}
+
 static void TestShopGold()
 {
     RunStateSummary run = Run(gold: 0);
@@ -303,6 +389,9 @@ static void TestDelicateFrondShop()
         [new ShopItem("POTION", ShopItemKind.Potion, 50)], goldReserve: 0);
     Equal(DecisionStatus.NoAction, decision.Status, "嫩草每场补满药水时不应再买普通药水");
 }
+
+static CodexSnapshot Definitions(params CodexCardDefinition[] definitions)
+    => new(global: new CodexGlobalCache { CardDefinitions = definitions });
 
 static CodexSnapshot SnapshotWithEvents(params CodexEventMetric[] rows)
     => new(global: new CodexGlobalCache { Events = new CodexEventsResponse { Rows = rows } });

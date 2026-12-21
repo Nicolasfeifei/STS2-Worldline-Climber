@@ -185,6 +185,18 @@ public sealed class CodexGlobalCache
     [JsonPropertyName("events")] public CodexEventsResponse Events { get; init; } = new();
     [JsonPropertyName("campfires")] public CodexCampfiresResponse Campfires { get; init; } = new();
     [JsonPropertyName("event_definitions")] public IReadOnlyList<CodexEventDefinition> EventDefinitions { get; init; } = [];
+    [JsonPropertyName("card_definitions")] public IReadOnlyList<CodexCardDefinition> CardDefinitions { get; init; } = [];
+}
+
+public sealed class CodexCardDefinition
+{
+    [JsonPropertyName("id")] public string Id { get; init; } = "";
+    [JsonPropertyName("type")] public string? Type { get; init; }
+    [JsonPropertyName("rarity")] public string? Rarity { get; init; }
+    [JsonPropertyName("cost")] public int? Cost { get; init; }
+    [JsonPropertyName("hit_count")] public int? HitCount { get; init; }
+    [JsonPropertyName("upgrade")] public Dictionary<string, JsonElement>? Upgrade { get; init; }
+    [JsonPropertyName("upgrade_description")] public string? UpgradeDescription { get; init; }
 }
 
 public sealed class CodexEventDefinition

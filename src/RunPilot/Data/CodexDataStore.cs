@@ -142,6 +142,8 @@ public sealed class CodexDataStore : IDisposable
                 "api/runs/metrics/campfires" + globalQuery, cancellationToken).ConfigureAwait(false);
             var eventDefinitions = await GetRequiredAsync<List<CodexEventDefinition>>(
                 "api/events?lang=eng", cancellationToken).ConfigureAwait(false);
+            var cardDefinitions = await GetRequiredAsync<List<CodexCardDefinition>>(
+                "api/cards?lang=eng", cancellationToken).ConfigureAwait(false);
 
             var syncedAt = DateTimeOffset.UtcNow;
             var characterCache = new CodexCharacterCache
@@ -158,7 +160,8 @@ public sealed class CodexDataStore : IDisposable
                 Shops = shops,
                 Events = events,
                 Campfires = campfires,
-                EventDefinitions = eventDefinitions
+                EventDefinitions = eventDefinitions,
+                CardDefinitions = cardDefinitions
             };
             var next = Snapshot.WithSync(characterCache, globalCache);
 

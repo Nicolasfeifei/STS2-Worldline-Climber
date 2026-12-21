@@ -38,53 +38,7 @@ public static class DeckPolicy
         RunStateSummary run,
         CardState card,
         CodexSnapshot? codex = null)
-    {
-        var score = card.Type switch
-        {
-            CardType.Power => 69d,
-            CardType.Attack => 59d,
-            CardType.Skill => 57d,
-            _ => 20d
-        };
-        score += card.Rarity switch
-        {
-            CardRarity.Rare => 7d,
-            CardRarity.Uncommon => 4d,
-            CardRarity.Starter => 1d,
-            _ => 0d
-        };
-        score += card.Cost switch
-        {
-            0 or 1 => 4d,
-            2 => 1d,
-            >= 3 => -3d,
-            _ => 0d
-        };
-
-        var copies = run.Deck.Count(owned => string.Equals(owned.Id, card.Id, StringComparison.OrdinalIgnoreCase));
-        var multiCastValue = Math.Min(6d, Math.Max(0, copies - 1) * 2d);
-        score += multiCastValue;
-        var synergy = 0d;
-        if (PolicyText.HasKeyword(card.Keywords, "MULTI_HIT"))
-        {
-            synergy += 8d;
-            if (run.Deck.Any(owned => PolicyText.HasKeyword(owned.Keywords, "STRENGTH")))
-            {
-                synergy += 5d;
-            }
-        }
-
-        var ownedKeywords = run.Deck.SelectMany(owned => owned.Keywords)
-            .Concat(run.Relics.SelectMany(relic => relic.Keywords));
-        synergy += Math.Min(6d, PolicyText.MatchingKeywords(card.Keywords, ownedKeywords));
-        score += synergy;
-
-        var (community, sampleSize) = UpgradeCommunityAdjustment(run.Character, card.Id, codex);
-        score += community;
-        var reason = $"升级收益按牌型、费用、复制数与关键词评估；协同 {synergy:0.##}，" +
-                     $"社区弱修正 {community:0.##}（n={sampleSize}）。";
-        return new ChoiceEvaluation(card.SelectionId, score, reason, community);
-    }
+        => UpgradePolicy.Score(run, card, codex);
 
     public static DecisionResult ChooseRemoval(RunStateSummary run)
     {
@@ -185,33 +139,5 @@ public static class DeckPolicy
             Score = score,
             Reason = evaluation.Reason + $" 当前卡组攻击/技能比例与重复数修正后评分 {score:0.##}。"
         };
-    }
-
-    private static (double Adjustment, long SampleSize) UpgradeCommunityAdjustment(
-        string character,
-        string cardId,
-        CodexSnapshot? codex)
-    {
-        var cache = codex?.ForCharacter(character);
-        if (cache is null)
-        {
-            return (0d, 0L);
-        }
-
-        var metric = cache.Upgrades.Rows.FirstOrDefault(row =>
-            string.Equals(row.Id, cardId, StringComparison.OrdinalIgnoreCase));
-        if (metric is null)
-        {
-            return (0d, 0L);
-        }
-
-        var baseline = CommunityStatistics.WeightedMean(
-            cache.Upgrades.Rows.Select(row => (row.WinRate, row.Picks)),
-            cache.Cards.BaselineWinRate ?? 0d);
-        var adjustment = Math.Clamp(
-            (CommunityStatistics.Shrink(metric.WinRate, baseline, metric.Picks, 250d) - baseline) * 0.25d,
-            -5d,
-            5d);
-        return (adjustment, metric.Picks);
     }
 }
