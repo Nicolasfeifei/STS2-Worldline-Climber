@@ -120,9 +120,6 @@ internal static class RunPilotNativeActions
 
     public static bool OpenChest(NTreasureRoom room) => RunPilotGame.Click(room._chestButton);
 
-    public static void PickTreasureRelic(int index)
-        => RunManager.Instance.TreasureRoomRelicSynchronizer.PickRelicLocally(index);
-
     public static bool Proceed(IRoomWithProceedButton room) => RunPilotGame.ClickProceed(room);
 
     public static bool ProceedRewards(NRewardsScreen screen) => RunPilotGame.Click(screen._proceedButton);

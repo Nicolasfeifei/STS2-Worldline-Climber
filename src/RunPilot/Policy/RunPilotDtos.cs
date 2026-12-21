@@ -92,7 +92,10 @@ public sealed record CardState(
     int Cost,
     IReadOnlyList<string> Keywords,
     bool Upgraded = false,
-    string? InstanceId = null)
+    string? InstanceId = null,
+    bool Removable = true,
+    bool Enchanted = false,
+    bool CanUpgrade = true)
 {
     public string SelectionId => InstanceId ?? Id;
 }
@@ -133,7 +136,8 @@ public sealed record EventOption(
     bool IsLeave = false,
     bool IsSafe = false,
     double? EstimatedHpLoss = null,
-    string? PageId = null);
+    string? PageId = null,
+    CardState? RemovalTarget = null);
 
 public sealed record ChoiceEvaluation(
     string Id,

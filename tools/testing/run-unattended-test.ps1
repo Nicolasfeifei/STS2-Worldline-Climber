@@ -303,11 +303,12 @@ if (($BeamWeightTermForTest -ne "") -ne ($BeamWeightScaleForTest -ge 0)) {
 }
 # Capture the exact launch environment so an owned process cannot be reused
 # after the requested CLR/profile combination changes. Parent settings stay intact.
+$runPilotRooms = $ScenarioId -in @('RUNPILOT-ROOMS', 'RUNPILOT-BOSS')
 $runtimeEnvironment = [ordered]@{
     COMBATSOLVER_RUNTIME_PROFILE = if ($RuntimeProfile -eq 'default') { '' } else { $RuntimeProfile }
     DOTNET_gcServer = if ($RuntimeProfile -eq 'server-generational') { '1' } else { [string]$env:DOTNET_gcServer }
     COMPlus_gcServer = if ($RuntimeProfile -eq 'server-generational') { '1' } else { [string]$env:COMPlus_gcServer }
-    COMBATSOLVER_RUNPILOT = [string]$env:COMBATSOLVER_RUNPILOT
+    COMBATSOLVER_RUNPILOT = if ($runPilotRooms) { '1' } else { [string]$env:COMBATSOLVER_RUNPILOT }
 }
 $runtimeEnvironmentKey = $runtimeEnvironment | ConvertTo-Json -Compress
 
@@ -1132,7 +1133,7 @@ if ($ReuseOnly) {
     }
     Write-Host "UNATTENDED_REUSE_ONLY instance=$($runtimeContext.Instance) snapshot_scan=skipped"
 } else {
-    $snapshotPlan = Get-HeadlessSnapshotPlan $runtimeContext $combatSolverDll $combatSolverManifest $resolvedRitsuWorkshopRoot $ritsuManifestSource
+    $snapshotPlan = Get-HeadlessSnapshotPlan $runtimeContext $combatSolverDll $combatSolverManifest $resolvedRitsuWorkshopRoot $ritsuManifestSource -IsolateMods:$runPilotRooms
     Write-Host "UNATTENDED_SNAPSHOT_PLAN cache_hits=$($snapshotPlan.cacheHits) hashed=$($snapshotPlan.hashedFiles) elapsed_ms=$($snapshotPlan.elapsedMilliseconds)"
     $runtimeContext.ArtifactId = $snapshotPlan.id
     $combatSolverDllSha256 = @($snapshotPlan.files | Where-Object { $_.relative -eq 'mods\CombatSolver\CombatSolver.dll' })[0].sha256

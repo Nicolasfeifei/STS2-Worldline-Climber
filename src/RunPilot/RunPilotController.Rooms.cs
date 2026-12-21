@@ -6,6 +6,7 @@ using MegaCrit.Sts2.Core.Entities.RestSite;
 using MegaCrit.Sts2.Core.Events;
 using MegaCrit.Sts2.Core.Helpers;
 using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Models.Events;
 using MegaCrit.Sts2.Core.Nodes;
 using MegaCrit.Sts2.Core.Nodes.Rooms;
 using MegaCrit.Sts2.Core.Nodes.Screens;
@@ -278,6 +279,11 @@ internal sealed partial class RunPilotController
         }
         SetStatus("event", eventModel.Id.Entry);
         IReadOnlyList<NativeEventOption> nativeOptions = eventModel.CurrentOptions;
+        if (eventModel is TheArchitect && (nativeOptions.Count == 0 || nativeOptions.Any(o => o.WasChosen)))
+        {
+            SetStatus("waiting", "等待建筑师动画");
+            return;
+        }
         var candidates = nativeOptions.Select((option, index) => (option, index))
             .Where(pair => !pair.option.IsLocked)
             .Where(pair => pair.option.WillKillPlayer?.Invoke(RunPilotGame.Me!) != true)
@@ -306,7 +312,15 @@ internal sealed partial class RunPilotController
             PolicyEventOption[] options = candidates.Select(pair =>
             {
                 string rawId = pair.option.TextKey;
-                string id = ShortOptionId(rawId);
+                string id = eventModel is TheArchitect ? rawId : ShortOptionId(rawId);
+                if (eventModel is SlipperyBridge bridge)
+                {
+                    return new PolicyEventOption(id,
+                        EstimatedHpLoss: id.StartsWith("HOLD_ON_", StringComparison.Ordinal)
+                            ? bridge.DynamicVars["HpLoss"].IntValue : null,
+                        RemovalTarget: id == "OVERCOME" && bridge._randomCardToLose is { } target
+                            ? RunPilotAdapter.ToCard(target) : null);
+                }
                 string? pageId = OptionPageId(rawId);
                 bool leave = id.Contains("LEAVE", StringComparison.OrdinalIgnoreCase)
                     || id.Contains("EXIT", StringComparison.OrdinalIgnoreCase)
@@ -318,9 +332,11 @@ internal sealed partial class RunPilotController
                 RunPilotAdapter.CaptureRun(run), eventModel.Id.Entry, options, Codex);
             summary = decision.Summary;
             if (decision.Status == DecisionStatus.Execute && decision.SelectedId != null)
-                selectedIndex = candidates.Where(pair => ShortOptionId(pair.option.TextKey) == decision.SelectedId)
-                    .Select(pair => (int?)pair.index)
-                    .FirstOrDefault() ?? -1;
+            {
+                int position = Array.FindIndex(options, option => option.Id == decision.SelectedId);
+                if (position >= 0)
+                    selectedIndex = candidates[position].index;
+            }
             else if (decision.Status == DecisionStatus.RequiresHuman)
             {
                 SetStatus("manual", summary);
@@ -333,6 +349,22 @@ internal sealed partial class RunPilotController
             return;
         }
         NativeEventOption selected = nativeOptions[selectedIndex];
+        if (eventModel is TheArchitect or SlipperyBridge)
+        {
+            var button = NEventRoom.Instance?.Layout?.OptionButtons
+                .FirstOrDefault(b => ReferenceEquals(b.Option, selected) && b.Index == selectedIndex);
+            if (selected.WasChosen || !RunPilotGame.CanClick(button))
+            {
+                SetStatus("waiting", "等待事件按钮就绪");
+                return;
+            }
+            if (TryMarkAction($"event:{eventModel.Id.Entry}:{selected.TextKey}", 900))
+            {
+                Entry.Logger.Info($"[RunPilot] EVENT_DECISION {summary}");
+                RunPilotGame.Click(button);
+            }
+            return;
+        }
         if (!TryMarkAction($"event:{eventModel.Id.Entry}:{selectedIndex}:{selected.TextKey}", 1200))
             return;
         Entry.Logger.Info($"[RunPilot] EVENT_DECISION {summary}");
@@ -376,6 +408,21 @@ internal sealed partial class RunPilotController
     private void HandleTreasureRoom(RunState run, NTreasureRoom room)
     {
         SetStatus("treasure");
+        if (!room._isRelicCollectionOpen)
+        {
+            if (room._proceedButtonState == NTreasureRoom.ProceedButtonState.Proceed)
+            {
+                if (RunPilotGame.CanClick(room.ProceedButton) && TryMarkAction("treasure-proceed"))
+                    RunPilotNativeActions.Proceed(room);
+            }
+            else if (RunPilotGame.CanClick(room._chestButton)
+                && room._chestButton.MouseFilter != Godot.Control.MouseFilterEnum.Ignore
+                && TryMarkAction("treasure-open", 1400))
+                RunPilotNativeActions.OpenChest(room);
+            return;
+        }
+
+        // CurrentRelics can be populated before InitializeRelics creates the UI holders.
         IReadOnlyList<RelicModel>? relics = RunManager.Instance.TreasureRoomRelicSynchronizer.CurrentRelics;
         if (relics is { Count: > 0 })
         {
@@ -390,20 +437,11 @@ internal sealed partial class RunPilotController
                 SetStatus("manual", "宝箱遗物已经变化");
                 return;
             }
-            if (TryMarkAction($"treasure-pick:{decision.SelectedId}", 1200))
-                RunPilotNativeActions.PickTreasureRelic(index);
-            return;
-        }
-        if (RunPilotGame.CanClick(room._chestButton))
-        {
-            if (TryMarkAction("treasure-open", 1400))
-                RunPilotNativeActions.OpenChest(room);
-            return;
-        }
-        if (RunPilotGame.CanClick(room.ProceedButton))
-        {
-            if (TryMarkAction("treasure-proceed"))
-                RunPilotNativeActions.Proceed(room);
+            var holder = room._relicCollection.HoldersInUse.FirstOrDefault(h => h.Index == index);
+            if (holder != null && RunPilotGame.CanClick(holder)
+                && holder.MouseFilter != Godot.Control.MouseFilterEnum.Ignore
+                && TryMarkAction($"treasure-pick:{decision.SelectedId}", 1200))
+                RunPilotGame.Click(holder);
             return;
         }
         SetStatus("waiting", "等待宝箱动画");

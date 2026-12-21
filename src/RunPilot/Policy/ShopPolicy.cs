@@ -91,7 +91,7 @@ public static class ShopPolicy
             case ShopItemKind.CardRemoval:
                 var removal = DeckPolicy.ChooseRemoval(run);
                 targetId = removal.SelectedId;
-                var highValueRemoval = run.Deck.Any(card => card.Type is CardType.Curse or CardType.Status);
+                var highValueRemoval = run.Deck.Any(card => card.Removable && card.Type is CardType.Curse or CardType.Status);
                 purchaseValue = removal.Status == DecisionStatus.Execute
                     ? (highValueRemoval
                         ? 90d + Math.Max(0d, removal.Score) * 1.4d

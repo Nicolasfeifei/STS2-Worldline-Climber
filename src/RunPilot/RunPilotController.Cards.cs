@@ -1,6 +1,7 @@
 using CombatSolver.RunPilot.Policy;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Nodes;
+using MegaCrit.Sts2.Core.Nodes.Rooms;
 using MegaCrit.Sts2.Core.Nodes.Cards.Holders;
 using MegaCrit.Sts2.Core.Nodes.Screens.CardSelection;
 using MegaCrit.Sts2.Core.Runs;
@@ -107,7 +108,34 @@ internal sealed partial class RunPilotController
         if (run == null)
             return;
         CardModel[] remaining = screen._cards.Where(card => !screen._selectedCards.Contains(card)).ToArray();
-        CardModel? card = ChooseForPrompt(run, remaining, screen._prefs.Prompt.LocEntryKey, out string reason);
+        string prompt = screen._prefs.Prompt.LocEntryKey;
+        CardModel? card;
+        string reason;
+        if (prompt == "TO_REMOVE")
+        {
+            bool temporary = screen._prefs.MaxSelect == MegaCrit.Sts2.Core.Models.Relics.PaelsTooth.cardsCount
+                && RunPilotGame.Me!.Relics.Any(r => r is MegaCrit.Sts2.Core.Models.Relics.PaelsTooth)
+                && NEventRoom.Instance?._event is MegaCrit.Sts2.Core.Models.Events.Pael;
+            var summary = RunPilotAdapter.CaptureRun(run);
+            var selected = screen._selectedCards.Select(c => RunPilotAdapter.ToCard(c).SelectionId).ToHashSet();
+            summary = summary with { Deck = summary.Deck.Where(c => !selected.Contains(c.SelectionId)).ToArray() };
+            var ranked = remaining.Where(c => c.IsRemovable)
+                .Select(c => (card: c, value: DeckPolicy.ScoreRemoval(summary, RunPilotAdapter.ToCard(c), temporary)))
+                .OrderByDescending(item => item.value.Score)
+                .ToArray();
+            var best = ranked.FirstOrDefault();
+            if (screen._selectedCards.Count >= screen._prefs.MinSelect &&
+                (best.card == null || best.value.Score <= 0 || !DeckPolicy.IsExpendable(RunPilotAdapter.ToCard(best.card))))
+            {
+                if (RunPilotGame.CanClick(screen._confirmButton) && TryMarkAction("deck-select-finish"))
+                    RunPilotGame.Click(screen._confirmButton);
+                return;
+            }
+            card = best.card;
+            reason = $"{(temporary ? "PAELS_TOOTH" : prompt)} {best.value?.Id} {best.value?.Reason}";
+        }
+        else
+            card = ChooseForPrompt(run, remaining, prompt, out reason);
         if (card == null)
         {
             if (screen._prefs.Cancelable && screen._selectedCards.Count < screen._prefs.MinSelect

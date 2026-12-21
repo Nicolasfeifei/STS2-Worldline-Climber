@@ -108,6 +108,15 @@ internal sealed partial class UnattendedTestRunner
                     combatEnded: false, startedTurn: 0, finishedTurn: 0);
                 return RunCompletion.Passed;
             }
+            if (_request.ScenarioId is "RUNPILOT-ROOMS" or "RUNPILOT-BOSS")
+            {
+                await CheckRunPilotRoomsAsync();
+                SetStage("passed");
+                _writer.Write("Passed", _stage, _request.CharacterId, _request.EncounterId,
+                    combatEnded: false, startedTurn: 0, finishedTurn: 0);
+                await ExitIfRequestedAsync(0);
+                return RunCompletion.Passed;
+            }
             ScenarioContext scenario = await _scenarioBuilder.BuildAsync();
             combatState = scenario.CombatState;
             startedTurn = scenario.StartedTurn;

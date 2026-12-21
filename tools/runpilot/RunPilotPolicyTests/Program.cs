@@ -30,6 +30,12 @@ if (args.Contains("--sync", StringComparer.OrdinalIgnoreCase))
 var tests = new (string Name, Func<Task> Run)[]
 {
     ("低战损路线优先", () => Sync(TestLowDamageRoute)),
+    ("低血自动进首领和双首领", () => Sync(TestBossTravel)),
+    ("建筑师逐句及最终结算", () => Sync(TestArchitect)),
+    ("桥上按实际目标换牌", () => Sync(TestBridge)),
+    ("佩尔之牙与分批删牌", () => Sync(TestPael)),
+    ("不可移除与核心牌保护", () => Sync(TestRemoval)),
+    ("前期伤害与后期过牌", () => Sync(TestDrawAndDamage)),
     ("致命精英回避", () => Sync(TestFatalEliteAvoidance)),
     ("低血篝火路线价值", () => Sync(TestCampfireRoute)),
     ("路线上限与确定性", () => Sync(TestRouteCapAndDeterminism)),
@@ -103,6 +109,89 @@ static RunStateSummary Run(int hp = 80, int gold = 200, IReadOnlyList<CardState>
 
 static MapNode N(string id, int row, int column, MapNodeKind kind, bool available = false, params string[] next)
     => new(id, new MapCoordinate(1, row, column), kind, next, available);
+
+static void TestBossTravel()
+{
+    foreach (var boss in new[] { "BOSS", "SECOND" })
+    {
+        var map = new RunMap(3, [
+            N("BOSS", 15, 0, MapNodeKind.Boss, boss == "BOSS", "SECOND"),
+            N("SECOND", 16, 0, MapNodeKind.Boss, boss == "SECOND")]);
+        var run = Run(hp: 4) with { Act = 3 };
+        var decision = RoutePlanner.ChooseRoute(run, map);
+        Equal(boss, decision.SelectedId, "粗估不能阻止进入唯一首领");
+        True(decision.Route!.HasFatalRisk, "保留风险标记");
+        Equal(DecisionStatus.RequiresHuman, RoutePlanner.ChooseRoute(run, map,
+            new Dictionary<string, double> { [boss] = 4 }).Status, "外部致命预报仍受保护");
+    }
+}
+
+static void TestArchitect()
+{
+    foreach (string key in new[] { "THE_ARCHITECT.dialogue.0", "THE_ARCHITECT.dialogue.1", "PROCEED" })
+        Equal(key, EventPolicy.ChooseEvent(Run(), "THE_ARCHITECT", [new(key)]).SelectedId, "建筑师应推进");
+    Equal(DecisionStatus.NoAction, EventPolicy.ChooseEvent(Run(), "THE_ARCHITECT", []).Status, "动画中无按钮");
+    Equal(DecisionStatus.RequiresHuman, EventPolicy.ChooseEvent(Run(), "OTHER", [new("PROCEED")]).Status, "不能扩大白名单");
+}
+
+static void TestBridge()
+{
+    var strike = Starter("STRIKE_IRONCLAD", CardType.Attack) with { Upgraded = true };
+    var core = Card("CORE") with { Rarity = CardRarity.Rare };
+    var run = Run(deck: [strike, core]);
+    string? Decide(CardState? target, int hp = 80, int cost = 3) =>
+        EventPolicy.ChooseEvent(run with { CurrentHp = hp }, "SLIPPERY_BRIDGE",
+            [new("HOLD_ON_0", EstimatedHpLoss: cost), new("OVERCOME", RemovalTarget: target)]).SelectedId;
+    Equal("HOLD_ON_0", Decide(core), "有基础牌时保护核心牌");
+    Equal("OVERCOME", Decide(strike), "打击直接摔");
+    Equal("OVERCOME", Decide(core, hp: 26), "不越过血线");
+    Equal("OVERCOME", Decide(core, cost: 7), "不无限换牌");
+    Equal(null, Decide(null), "目标未知不得猜测");
+    Equal("OVERCOME", EventPolicy.ChooseEvent(run, "SLIPPERY_BRIDGE",
+        [new("OVERCOME", RemovalTarget: core)]).SelectedId, "致死选项已经过滤");
+}
+
+static void TestPael()
+{
+    var strike = Starter("STRIKE_IRONCLAD", CardType.Attack);
+    var defend = Starter("DEFEND_IRONCLAD", CardType.Skill);
+    var bash = Starter("BASH", CardType.Attack);
+    var tooth = new RelicState("PAELS_TOOTH", RelicRarity.Ancient, [], true, "PAEL");
+    var eye = tooth with { Id = "PAELS_EYE" };
+    var run = Run(deck: [strike, strike, defend, defend, bash, Card("CORE", CardType.Power)]);
+    Equal(eye.Id, RelicPolicy.ChooseRelic(run, [tooth, eye]).SelectedId, "薄牌组不暂存五张");
+    var deck = new List<CardState> { strike, strike, strike, strike, strike, defend, defend, defend, defend,
+        bash, Card("CORE", CardType.Power), Card("ATTACK"), Card("BLOCK", CardType.Skill) with { Keywords = ["BLOCK"] } };
+    for (int i = 0; i < 5; ++i)
+    {
+        var next = deck.MaxBy(c => DeckPolicy.ScoreRemoval(Run(deck: deck), c, temporary: true).Score)!;
+        True(DeckPolicy.IsBasic(next), "有足够基础牌时不动核心或痛击");
+        deck.Remove(next);
+    }
+    True(deck.Count(CardPolicy.Blocks) >= 2 && deck.Count(c => c.Type == CardType.Attack) >= 2, "保留攻防");
+}
+
+static void TestRemoval()
+{
+    var core = Card("CORE", CardType.Power);
+    var curse = Card("ASCENDERS_BANE", CardType.Curse) with { Removable = false };
+    var strike = Starter("STRIKE_IRONCLAD", CardType.Attack);
+    var bash = Starter("BASH", CardType.Attack);
+    Equal(strike.Id, DeckPolicy.ChooseRemoval(Run(deck: [curse, core, bash, strike])).SelectedId, "跳过不可移除诅咒");
+    Equal(DecisionStatus.NoAction, DeckPolicy.ChooseRemoval(Run(deck: [curse, core, bash])).Status, "商店不主动删核心");
+}
+
+static void TestDrawAndDamage()
+{
+    var opening = Run(deck: [.. Enumerable.Repeat(Starter("STRIKE_IRONCLAD", CardType.Attack), 5),
+        .. Enumerable.Repeat(Starter("DEFEND_IRONCLAD", CardType.Skill), 4), Starter("BASH", CardType.Attack)]);
+    Equal("HIT", CardPolicy.ChooseCardReward(opening, [Card("HIT")]).SelectedId, "开局打击多仍需有效伤害");
+    var late = Run(deck: Enumerable.Range(0, 28).Select(i => Card($"C{i}",
+        i % 2 == 0 ? CardType.Attack : CardType.Skill)).ToArray()) with { Act = 3 };
+    var draw = Card("SHRUG_IT_OFF", CardType.Skill) with { Keywords = ["BLOCK"] };
+    Equal(draw.Id, CardPolicy.ChooseCardReward(late, [Card("C2"), draw]).SelectedId, "厚牌组补过牌和格挡");
+    Equal(CardPolicy.SkipId, CardPolicy.ChooseCardReward(late, [Card("C2")]).SelectedId, "厚牌组跳过普通重复牌");
+}
 
 static void TestLowDamageRoute()
 {

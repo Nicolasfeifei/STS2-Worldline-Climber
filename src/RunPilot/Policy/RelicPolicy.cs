@@ -67,8 +67,22 @@ public static class RelicPolicy
 
         var (community, sampleSize) = CommunityAdjustment(run.Character, relic, codex);
         score += community;
+        string temporary = "";
+        if (relic.Id == "PAELS_TOOTH")
+        {
+            // Five eligible cards leave at once, then return upgraded in random order.
+            var weak = run.Deck.Where(c => c.Removable && c.CanUpgrade && !c.Upgraded && DeckPolicy.IsExpendable(c)).ToArray();
+            int attacks = run.Deck.Count(c => c.Type == CardType.Attack);
+            int blocks = run.Deck.Count(CardPolicy.Blocks);
+            int spare = weak.Length
+                - Math.Max(0, weak.Count(c => c.Type == CardType.Attack) - Math.Max(0, attacks - 2))
+                - Math.Max(0, weak.Count(CardPolicy.Blocks) - Math.Max(0, blocks - 2));
+            bool safe = spare >= 5 && run.Deck.Count >= 12 && run.HpRatio >= 0.4;
+            score += safe ? 3d : -45d;
+            temporary = safe ? " 可暂存五张低价值牌。" : " 暂存五张会削弱近期战力，降低优先级。";
+        }
         var reason = $"稀有度与当前构筑评估，关键词协同 {synergy:0.##}，重复惩罚 {duplicatePenalty:0.##}，" +
-                     $"社区弱修正 {community:0.##}（n={sampleSize}）。";
+                     $"社区弱修正 {community:0.##}（n={sampleSize}）。" + temporary;
         return new ChoiceEvaluation(relic.Id, score, reason, community);
     }
 

@@ -39,6 +39,7 @@ internal static class RunPilotAdapter
         string id = RunPilotGame.CardId(card);
         string[] keywords = card.Keywords.Select(keyword => keyword.ToString().ToUpperInvariant())
             .Concat(card.Tags.Select(tag => tag.ToString().ToUpperInvariant()))
+            .Concat(card.GainsBlock ? ["BLOCK"] : Array.Empty<string>())
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToArray();
         return new CardState(
@@ -65,7 +66,10 @@ internal static class RunPilotAdapter
             card.EnergyCost.CostsX ? -1 : card.EnergyCost.Canonical,
             keywords,
             card.IsUpgraded,
-            $"{id}#{RuntimeHelpers.GetHashCode(card):X8}");
+            $"{id}#{RuntimeHelpers.GetHashCode(card):X8}",
+            card.IsRemovable,
+            card.Enchantment != null,
+            card.IsUpgradable);
     }
 
     public static RelicState ToRelic(RelicModel relic, string? ancientId = null)
