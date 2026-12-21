@@ -303,7 +303,7 @@ if (($BeamWeightTermForTest -ne "") -ne ($BeamWeightScaleForTest -ge 0)) {
 }
 # Capture the exact launch environment so an owned process cannot be reused
 # after the requested CLR/profile combination changes. Parent settings stay intact.
-$runPilotRooms = $ScenarioId -in @('RUNPILOT-ROOMS', 'RUNPILOT-BOSS')
+$runPilotRooms = $ScenarioId -in @('RUNPILOT-ROOMS', 'RUNPILOT-BOSS', 'RUNPILOT-DECISIONS')
 $runtimeEnvironment = [ordered]@{
     COMBATSOLVER_RUNTIME_PROFILE = if ($RuntimeProfile -eq 'default') { '' } else { $RuntimeProfile }
     DOTNET_gcServer = if ($RuntimeProfile -eq 'server-generational') { '1' } else { [string]$env:DOTNET_gcServer }

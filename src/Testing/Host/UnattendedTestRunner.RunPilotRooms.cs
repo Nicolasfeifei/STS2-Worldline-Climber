@@ -1,4 +1,8 @@
 using CombatSolver.RunPilot;
+using MegaCrit.Sts2.Core.CardSelection;
+using MegaCrit.Sts2.Core.Models.Enchantments;
+using MegaCrit.Sts2.Core.Models.Potions;
+using MegaCrit.Sts2.Core.Rewards;
 using MegaCrit.Sts2.Core.Commands;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Players;
@@ -31,6 +35,60 @@ internal sealed partial class UnattendedTestRunner
             PlayerChoosesEvents = false, WikiSyncEnabled = false, SearchDegreeOfParallelism = 2 };
         try
         {
+            if (_request.ScenarioId == "RUNPILOT-DECISIONS")
+            {
+                RunPilotSettingsStore.Update(active with { PlayerChoosesEvents = true });
+                SetStage("runpilot_skip");
+                var options = CardCreationOptions.ForNonCombatWithUniformOdds([player.Character.CardPool]);
+                int startCount = player.Deck.Cards.Count;
+                var bad = new CardReward([run.CreateCard<Injury>(player), run.CreateCard<Doubt>(player)],
+                    CardCreationSource.Other, player, options);
+                var good = new CardReward([run.CreateCard<Bludgeon>(player)], CardCreationSource.Other, player, options)
+                    { CanSkip = false };
+                await RewardsCmd.OfferCustom(player, [bad, good]);
+                if (player.Deck.Cards.Count != startCount + 1 || !player.Deck.Cards.Any(c => c is Bludgeon))
+                    throw new InvalidOperationException("Did not skip curses and take the forced card.");
+                _completedChecks.Add("RunPilot:SkipThenForcedCard");
+
+                SetStage("runpilot_optional_grid");
+                var grid = await CardSelectCmd.FromSimpleGridForRewards(
+                    new MegaCrit.Sts2.Core.GameActions.Multiplayer.BlockingPlayerChoiceContext(),
+                    [new(run.CreateCard<Injury>(player)), new(run.CreateCard<Doubt>(player))], player,
+                    new CardSelectorPrefs(CardSelectorPrefs.UpgradeSelectionPrompt, 0, 2));
+                if (grid.Any())
+                    throw new InvalidOperationException("Optional grid accepted a curse.");
+                _completedChecks.Add("RunPilot:EmptyOptionalGridConfirmed");
+
+                SetStage("runpilot_enchants");
+                await CardPileCmd.Add(run.CreateCard<Dominate>(player), PileType.Deck);
+                await CardPileCmd.Add(run.CreateCard<Impervious>(player), PileType.Deck);
+                var prefs = new CardSelectorPrefs(CardSelectorPrefs.EnchantSelectionPrompt, 1);
+                var glam = (await CardSelectCmd.FromDeckForEnchantment(player, ModelDb.Enchantment<Glam>(), 1, prefs)).Single();
+                var imbued = (await CardSelectCmd.FromDeckForEnchantment(player, ModelDb.Enchantment<Imbued>(), 1, prefs)).Single();
+                if (glam.IsBasicStrikeOrDefend || imbued is not Impervious)
+                    throw new InvalidOperationException($"Unexpected targets {glam.Id}, {imbued.Id}");
+                _completedChecks.Add($"RunPilot:Glam={glam.Id}:Imbued={imbued.Id}");
+
+                SetStage("runpilot_potions");
+                await PotionCmd.TryToProcure<FairyInABottle>(player);
+                await PotionCmd.TryToProcure<FirePotion>(player);
+                await RunManager.Instance.EnterRoomDebug(RoomType.Event, model: ModelDb.Event<TheFutureOfPotions>(), showTransition: false);
+                RunPilotSettingsStore.Update(active);
+                await WaitAsync(() => RunPilotGame.Screen is NMapScreen { IsOpen: true });
+                if (player.Potions.Single() is not FairyInABottle)
+                    throw new InvalidOperationException("Emergency potion was traded.");
+                _completedChecks.Add("RunPilot:TradeSecondPotion:KeepFairy");
+
+                SetStage("runpilot_shop");
+                await PlayerCmd.SetGold(320, player);
+                int relics = player.Relics.Count;
+                await RunManager.Instance.EnterRoomDebug(RoomType.Shop, showTransition: false);
+                await WaitAsync(() => RunPilotGame.Screen is NMapScreen { IsOpen: true });
+                if (player.Relics.Count <= relics || player.Gold >= 320 || player.Gold < 55)
+                    throw new InvalidOperationException("No relic purchased.");
+                _completedChecks.Add($"RunPilot:Shop:Relics+{player.Relics.Count - relics}:GoldLeft={player.Gold}");
+                return;
+            }
             SetStage("runpilot_treasure");
             int before = player.Relics.Count;
             bool boss = _request.ScenarioId == "RUNPILOT-BOSS";

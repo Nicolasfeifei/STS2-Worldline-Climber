@@ -55,6 +55,15 @@ var tests = new (string Name, Func<Task> Run)[]
     ("篝火休息与锻造", () => Sync(TestCampfireChoices)),
     ("只有兜底牌时不锻造打击", () => Sync(TestCampfireAvoidsStarterSmith)),
     ("商店金币不足", () => Sync(TestShopGold)),
+    ("同一奖励可跳过或强制选择", () => Sync(TestRewardModes)),
+    ("商店按基准价购买遗物", () => Sync(TestShopRelicPrices)),
+    ("商店组合预算与货架身份", () => Sync(TestShopBasket)),
+    ("拒绝无协同遗物与连续买牌", () => Sync(TestShopPass)),
+    ("药水换位保留保命药", () => Sync(TestTrade)),
+    ("药水按奖励类型与稀有度选择", () => Sync(TestTradePreview)),
+    ("附魔首回合及重放", () => Sync(TestEnchantOpening)),
+    ("附魔区分伤害倍率与段数", () => Sync(TestEnchantHits)),
+    ("附魔区分减费与过牌", () => Sync(TestEnchantCost)),
     ("商店诅咒删牌可执行", () => Sync(TestShopRemoval)),
     ("商店遗物优先于普通删牌", () => Sync(TestShopRelicPriority)),
     ("嫩草持有者不购买药水", () => Sync(TestDelicateFrondShop)),
@@ -437,6 +446,105 @@ static void TestCampfireAvoidsStarterSmith()
     ]);
     DecisionResult decision = CampfirePolicy.ChooseCampfire(run, ["HEAL", "SMITH"]);
     Equal("HEAL", decision.SelectedId, "只有打击/防御兜底升级时不应强制锻造");
+}
+
+static void TestRewardModes()
+{
+    var curse = Card("DOUBT", CardType.Curse);
+    Equal("SKIP", CardPolicy.ChooseCardReward(Run(), [curse]).SelectedId, "跳过诅咒");
+    Equal("DOUBT", CardPolicy.ChooseCardReward(Run(), [curse], allowSkip: false).SelectedId, "禁止跳过时选择");
+    Equal("SKIP", CardPolicy.ChooseCardReward(Run(), []).SelectedId, "只有跳过时退出");
+}
+
+static ShopItem Relic(string id, int price, RelicRarity rarity = RelicRarity.Common) =>
+    new(id, ShopItemKind.Relic, price, Relic: new(id, rarity, []));
+
+static void TestShopRelicPrices()
+{
+    foreach (var (rarity, price) in new[] { (RelicRarity.Common, 175), (RelicRarity.Uncommon, 225),
+        (RelicRarity.Rare, 275), (RelicRarity.Shop, 200) })
+    {
+        var item = Relic("RELIC", price, rarity);
+        ShopItem cheap = new("CARD", ShopItemKind.Card, 39, Card("CARD"));
+        Equal("RELIC", ShopPolicy.ChoosePurchase(Run(gold: price), [cheap, item]).SelectedId, "不要挤掉遗物");
+        Equal(null, ShopPolicy.ChoosePurchase(Run(gold: price), [item], goldReserve: 1).SelectedId, "尊重指定储备");
+    }
+}
+
+static void TestShopBasket()
+{
+    var a = Relic("A", 163) with { EntryId = 4 };
+    var b = Relic("B", 165);
+    var c = Relic("C", 275, RelicRarity.Rare);
+    var result = ShopPolicy.ChoosePurchase(Run(gold: 350), [c, b, a, a with { EntryId = 2, IsAvailable = false }]);
+    Equal("A", result.SelectedId, "两件遗物合计优于单件");
+    Equal(4u, result.ShopEntryId, "选中有货的货架");
+    Equal("C", ShopPolicy.ChoosePurchase(Run(gold: 350), [c with { Price = 240 }, a, b]).SelectedId,
+        "大幅打折时再比较单件收益与留钱价值");
+}
+
+static void TestShopPass()
+{
+    var run = Run(gold: 300);
+    Equal(null, ShopPolicy.ChoosePurchase(run, [Relic("CHEMICAL_X", 200, RelicRarity.Shop)]).SelectedId, "无X牌留钱");
+    var withX = run with { Deck = [Card("X") with { Cost = -1 }] };
+    Equal("CHEMICAL_X", ShopPolicy.ChoosePurchase(withX, [Relic("CHEMICAL_X", 200, RelicRarity.Shop)]).SelectedId, "有X牌可买");
+    var ordinary = new ShopItem("CARD", ShopItemKind.Card, 39, Card("CARD"));
+    var marginal = new ShopItem("UNCOMMON", ShopItemKind.Card, 72,
+        Card("UNCOMMON", CardType.Power) with { Rarity = CardRarity.Uncommon });
+    Equal(null, ShopPolicy.ChoosePurchase(Run(gold: 88), [marginal]).SelectedId, "不给普通能力牌花掉最后的预算");
+    Equal(null, ShopPolicy.ChoosePurchase(run, [ordinary], cardsBought: 1).SelectedId, "普通牌不连买");
+    var power = new ShopItem("POWER", ShopItemKind.Card, 45, Card("POWER", CardType.Power));
+    Equal("POWER", ShopPolicy.ChoosePurchase(run, [power]).SelectedId, "高收益单卡仍可买");
+}
+
+static void TestTrade()
+{
+    foreach (int slot in new[] { 0, 1 })
+    {
+        var fairy = new PotionTrade(slot, "FAIRY_IN_A_BOTTLE", CardType.Power, CardRarity.Rare);
+        var fire = new PotionTrade(1 - slot, "FIRE_POTION", CardType.Attack, CardRarity.Common);
+        Equal(1 - slot, PotionTradePolicy.Choose(Run(hp: 20), [fairy, fire]).Index, "不按首个同名键选择");
+    }
+}
+
+static void TestTradePreview()
+{
+    var a = new PotionTrade(0, "A", CardType.Attack, CardRarity.Common);
+    Equal(1, PotionTradePolicy.Choose(Run(), [a, a with { Index = 1, Type = CardType.Skill }]).Index, "缺格挡优先技能");
+    Equal(1, PotionTradePolicy.Choose(Run(), [a, a with { Index = 1, Rarity = CardRarity.Rare }]).Index, "同等条件优先稀有牌");
+}
+
+static EnchantCandidate Target(CardState c, int damage = 0, int hits = 1) =>
+    new(c, damage, hits, 0, false, false, false, 0, 0);
+
+static double Enchant(string effect, EnchantCandidate x) => EnchantmentPolicy.Score(Run(), effect, 3, x);
+
+static void TestEnchantOpening()
+{
+    var starter = Target(Starter("STRIKE_IRONCLAD", CardType.Attack), 6);
+    var core = Target(Card("ATTACK") with { Cost = 2 }, 18);
+    True(Enchant("GLAM", core) > Enchant("GLAM", starter), "首次重放要看实际收益");
+    var setup = Target(Card("SETUP", CardType.Skill)) with { NeedsTarget = true, Conditional = true };
+    var draw = Target(Card("DRAW", CardType.Skill) with { Keywords = ["DRAW"] });
+    True(Enchant("IMBUED", draw) > Enchant("IMBUED", setup), "开局避免依赖前置条件");
+    True(Enchant("STEADY", setup) > Enchant("STEADY", draw), "条件牌适合保留");
+}
+
+static void TestEnchantHits()
+{
+    var multi = Target(Card("MULTI"), 4, 3);
+    var heavy = Target(Card("HEAVY"), 24);
+    True(Enchant("SHARP", multi) > Enchant("SHARP", heavy), "固定加伤优先多段");
+    True(Enchant("INSTINCT", heavy) > Enchant("INSTINCT", multi), "倍率优先基础总伤害");
+}
+
+static void TestEnchantCost()
+{
+    var cheap = Target(Card("A") with { Cost = 0 });
+    var slow = Target(Card("B") with { Cost = 3 });
+    True(Enchant("SLITHER", slow) > Enchant("SLITHER", cheap), "随机费用避免零费");
+    True(Enchant("SWIFT", cheap) > Enchant("SWIFT", slow), "首次过牌偏好容易打出的牌");
 }
 
 static void TestShopGold()

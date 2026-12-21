@@ -8,7 +8,8 @@ public static class ShopPolicy
         RunStateSummary run,
         IReadOnlyList<ShopItem> items,
         CodexSnapshot? codex = null,
-        int? goldReserve = null)
+        int? goldReserve = null,
+        int cardsBought = 0)
     {
         ArgumentNullException.ThrowIfNull(run);
         ArgumentNullException.ThrowIfNull(items);
@@ -23,40 +24,52 @@ public static class ShopPolicy
                 []);
         }
 
-        var reserve = Math.Max(0, goldReserve ?? (25 + Math.Max(1, run.Act) * 5));
-        var evaluated = items.Select(item => EvaluateItem(run, item, codex, reserve)).ToArray();
-        var best = evaluated
-            .OrderByDescending(item => item.Evaluation.Score)
-            .ThenBy(item => item.Evaluation.Id, StringComparer.Ordinal)
-            .First();
-        if (!best.CanBuy || best.NetValue <= 0d)
+        int reserve = Math.Max(0, goldReserve ?? 0);
+        int savings = run.Act >= 3 ? 0 : 55;
+        var evaluated = items.Select(item => (item, value: EvaluateItem(run, item, codex, reserve, cardsBought))).ToArray();
+        var choices = evaluated.Where(x => x.value.CanBuy && x.value.NetValue > 0)
+            .OrderByDescending(x => x.item.Kind == ShopItemKind.Relic)
+            .ThenByDescending(x => x.value.NetValue).ThenBy(x => x.item.Id, StringComparer.Ordinal).ToArray();
+        // Small vanilla inventory. Keep the best affordable combination and buy only its first
+        // item. Inventory, prices, deck and available slots are recaptured after each purchase.
+        double optimum = 0;
+        int first = -1;
+        void Search(int start, int gold, int slots, int cards, double net, int initial)
         {
-            var reason = best.CanBuy ? "最佳商品净值不为正" : best.BlockReason;
-            return new DecisionResult(
-                DecisionKind.Shop,
-                DecisionStatus.NoAction,
-                null,
-                $"不购买：{reason}；保留金币储备 {reserve}。",
-                best.NetValue,
-                PolicyText.Rank(evaluated.Select(item => item.Evaluation)));
+            double total = net - Math.Max(0, Math.Min(run.Gold, savings) - gold) * 0.45;
+            if (total > optimum)
+                (optimum, first) = (total, initial);
+            for (int i = start; i < choices.Length; i++)
+            {
+                var (item, value) = choices[i];
+                bool card = item.Kind == ShopItemKind.Card;
+                bool potion = item.Kind == ShopItemKind.Potion;
+                if (gold - item.Price < reserve || (potion && slots <= 0) || (card && cards > 0))
+                    continue;
+                Search(i + 1, gold - item.Price, slots - (potion ? 1 : 0), cards + (card ? 1 : 0),
+                    net + value.NetValue, initial < 0 ? i : initial);
+            }
         }
-
+        Search(0, run.Gold, run.PotionCapacity - run.PotionCount, 0, 0, -1);
+        var ranked = PolicyText.Rank(evaluated.Select(x => x.value.Evaluation));
+        if (first < 0)
+            return new(DecisionKind.Shop, DecisionStatus.NoAction, null, "保留金币，当前商品不足以改善构筑。", 0, ranked);
+        var (chosen, best) = choices[first];
         return new DecisionResult(
             DecisionKind.Shop,
             DecisionStatus.Execute,
             best.Evaluation.Id,
-            $"购买 {best.Evaluation.Id}：价值减价格净值 {best.NetValue:0.##}，购买后保留金币储备 {reserve}。" +
+            $"购买 {best.Evaluation.Id}，价格 {chosen.Price}，组合净收益 {optimum:0.##}。" +
             (best.TargetId is null ? "" : $" 删牌目标 {best.TargetId}。"),
             best.NetValue,
-            PolicyText.Rank(evaluated.Select(item => item.Evaluation)),
-            TargetId: best.TargetId);
+            ranked, TargetId: best.TargetId, ShopEntryId: chosen.EntryId);
     }
 
     private static ShopEvaluation EvaluateItem(
         RunStateSummary run,
         ShopItem item,
         CodexSnapshot? codex,
-        int reserve)
+        int reserve, int cardsBought)
     {
         double purchaseValue;
         string valueReason;
@@ -66,13 +79,39 @@ public static class ShopPolicy
             case ShopItemKind.Card:
                 var card = item.Card ?? new CardState(item.Id, CardType.Unknown, CardRarity.Unknown, 1, item.Keywords ?? []);
                 var cardEvaluation = CardPolicy.ScoreCard(run, card, codex);
-                purchaseValue = Math.Max(0d, cardEvaluation.Score) * 1.6d;
+                double gain = cardEvaluation.Score - CardPolicy.SkipValue(run);
+                // Free rewards are plentiful. Ordinary cards must also justify giving up
+                // the next shop's budget. Only a large improvement can use the last coins.
+                purchaseValue = Math.Clamp((gain - 7) * 4 - cardsBought * 50, 0, 145);
+                if (run.Act < 3 && run.Gold - item.Price < 55 && gain < 31)
+                    purchaseValue = 0;
                 valueReason = $"卡牌构筑价值 {cardEvaluation.Score:0.##}";
                 break;
             case ShopItemKind.Relic:
                 var relic = item.Relic ?? new RelicState(item.Id, RelicRarity.Unknown, item.Keywords ?? []);
                 var relicEvaluation = RelicPolicy.ScoreRelic(run, relic, codex);
-                purchaseValue = 35d + Math.Max(0d, relicEvaluation.Score) * 3.0d;
+                double fair = relic.Rarity switch
+                {
+                    RelicRarity.Common => 175, RelicRarity.Uncommon => 225, RelicRarity.Rare => 275, _ => 200
+                };
+                double fit = relic.Id switch
+                {
+                    "CHEMICAL_X" => run.Deck.Any(c => c.Cost < 0) ? 65 : -135,
+                    "POTION_BELT" when run.Relics.Any(r => r.Id == "DELICATE_FROND") => 90,
+                    "MEMBERSHIP_CARD" => run.Act >= 3 && run.Gold - item.Price < 150 ? -95 : 45,
+                    "MUMMIFIED_HAND" => Math.Clamp(run.Deck.Count(c => c.Type == CardType.Power) * 36 - 88, -88, 80),
+                    "KUNAI" or "SHURIKEN" or "ORNAMENTAL_FAN" =>
+                        DensityFit(run, c => c.Type == CardType.Attack && c.Cost is 0 or 1),
+                    "LETTER_OPENER" => DensityFit(run, c => c.Type == CardType.Skill && c.Cost is 0 or 1),
+                    "STRIKE_DUMMY" => Math.Clamp(run.Deck.Count(c => PolicyText.HasKeyword(c.Keywords, "STRIKE")) * 28 - 85, -85, 45),
+                    "FROZEN_EGG" or "MOLTEN_EGG" or "TOXIC_EGG" => run.Act switch { 1 => 27, 2 => -18, _ => -110 },
+                    "BAG_OF_PREPARATION" or "GAMBLING_CHIP" => run.Deck.Count >= 18 ? 42 : 17,
+                    "ORICHALCUM" when run.Deck.Count(CardPolicy.Blocks) * 4 < run.Deck.Count => 30,
+                    _ => 0
+                };
+                purchaseValue = fair + 57 + (relicEvaluation.Score - 48) * 3 + fit;
+                if (run.Relics.Any(r => r.Id == relic.Id))
+                    purchaseValue = 0;
                 valueReason = $"遗物构筑价值 {relicEvaluation.Score:0.##}";
                 break;
             case ShopItemKind.Potion:
@@ -110,7 +149,7 @@ public static class ShopPolicy
         var price = Math.Max(0, item.Price);
         var net = purchaseValue - price;
         string? blockReason = null;
-        if (!item.IsAvailable)
+        if (!item.IsAvailable || item.Price < 0 || purchaseValue <= 0)
         {
             blockReason = "商品不可用";
         }
@@ -142,6 +181,9 @@ public static class ShopPolicy
             canBuy,
             blockReason);
     }
+
+    private static double DensityFit(RunStateSummary run, Func<CardState, bool> qualifies)
+        => Math.Clamp(300d * run.Deck.Count(qualifies) / Math.Max(1, run.Deck.Count) - 90, -90, 60);
 
     private static double ShopCommunityAdjustment(
         RunStateSummary run,

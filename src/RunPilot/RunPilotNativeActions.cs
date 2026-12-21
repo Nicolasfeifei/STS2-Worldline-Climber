@@ -23,6 +23,7 @@ internal static class RunPilotNativeActions
         => RunPilotGame.Descendants<NRewardButton>(screen)
             .Concat(screen._rewardButtons.OfType<NRewardButton>())
             .Distinct()
+            .Where(button => button.Reward is not CardReward || !screen._skippedRewardButtons.Contains(button))
             .OrderBy(button => button.Reward is SpecialCardReward ? 0 : 1)
             .ThenBy(button => button.GlobalPosition.Y)
             .ThenBy(button => button.GlobalPosition.X)

@@ -10,12 +10,22 @@ namespace CombatSolver.RunPilot;
 
 internal sealed partial class RunPilotController
 {
+    private Task<int?>? _rewardRequest;
+    private int _rewardAttempts;
+
     private void HandleCardRewardScreen(NCardRewardSelectionScreen screen)
     {
         SetStatus("card", "卡牌奖励");
         RunState? run = RunPilotGame.Run;
         if (run == null)
             return;
+        if (screen._completionSource?.Task is not { IsCompleted: false } request)
+            return;
+        if (!ReferenceEquals(request, _rewardRequest))
+        {
+            _rewardRequest = request;
+            _rewardAttempts = 0;
+        }
         CardModel[] cards = screen._options.Select(option => option.Card).ToArray();
         bool canSkip = screen._extraOptions.Any(option =>
             string.Equals(option.OptionId, "SKIP", StringComparison.OrdinalIgnoreCase));
@@ -29,7 +39,8 @@ internal sealed partial class RunPilotController
         if (!TryMarkAction($"card-reward:{decision.SelectedId}", 1100))
             return;
         bool acted;
-        if (decision.SelectedId == CardPolicy.SkipId)
+        _rewardAttempts++;
+        if (decision.SelectedId == CardPolicy.SkipId || (canSkip && _rewardAttempts >= 3))
         {
             acted = RunPilotNativeActions.SkipCardReward(screen);
         }
@@ -37,14 +48,22 @@ internal sealed partial class RunPilotController
         {
             CardModel? card = RunPilotAdapter.FindCard(cards, decision.SelectedId);
             acted = card != null && RunPilotGame.ClickRewardCard(screen, card);
+            if (!request.IsCompleted && _rewardAttempts >= 2 && !canSkip)
+            {
+                foreach (var alternative in cards.Where(c => c != card))
+                    if (RunPilotGame.ClickRewardCard(screen, alternative) && request.IsCompleted)
+                        break;
+            }
         }
-        if (!acted)
+        if (!request.IsCompletedSuccessfully)
         {
+            Entry.Logger.Info($"[RunPilot] CARD_RETRY attempt={_rewardAttempts} signal={acted} skip={canSkip}");
             SetStatus("waiting", "等待卡牌奖励按钮就绪");
             return;
         }
         Entry.Logger.Info($"[RunPilot] CARD_REWARD {decision.Summary}");
-        Entry.Logger.Info($"[RunPilot] CARD_REWARD_ACTION selected={decision.SelectedId} clicked=true");
+        Entry.Logger.Info($"[RunPilot] CARD_REWARD_ACTION index={request.Result} attempts={_rewardAttempts}");
+        _rewardRequest = null;
     }
 
     private void HandleUpgradeScreen(NDeckUpgradeSelectScreen screen)
@@ -208,15 +227,32 @@ internal sealed partial class RunPilotController
         if (run == null)
             return;
         CardModel[] remaining = screen._cards.Where(card => !screen._selectedCards.Contains(card)).ToArray();
-        CardModel? card = ChooseByPlayValue(run, remaining);
+        var summary = RunPilotAdapter.CaptureRun(run);
+        string effect = screen._enchantment.Id.Entry;
+        var ranked = remaining.Select(c => (card: c, score: EnchantmentPolicy.Score(summary,
+            effect, screen._enchantmentAmount, RunPilotAdapter.EnchantTarget(c))))
+            .OrderByDescending(x => x.score).ToArray();
+        CardModel? card = ranked.FirstOrDefault().card;
+        if (screen._selectedCards.Count >= screen._prefs.MinSelect &&
+            (card == null || ranked[0].score <= 0) && RunPilotGame.CanClick(screen._confirmButton))
+        {
+            if (TryMarkAction("enchant-finish"))
+                RunPilotGame.Click(screen._confirmButton);
+            return;
+        }
         if (card == null)
         {
             SetStatus("manual", "没有可附魔卡牌");
             return;
         }
         string id = RunPilotAdapter.ToCard(card).SelectionId;
-        if (TryMarkAction($"enchant-pick:{id}") && !RunPilotGame.ClickCard(screen, card))
-            SetStatus("waiting", "等待附魔卡牌按钮");
+        if (TryMarkAction($"enchant-pick:{effect}:{id}"))
+        {
+            Entry.Logger.Info($"[RunPilot] ENCHANT {effect} " +
+                string.Join(", ", ranked.Select(x => $"{x.card.Id.Entry}={x.score:0.#}")));
+            if (!RunPilotGame.ClickCard(screen, card))
+                SetStatus("waiting", "等待附魔卡牌按钮");
+        }
     }
 
     private void HandleSimpleCardScreen(NSimpleCardSelectScreen screen)
@@ -232,6 +268,23 @@ internal sealed partial class RunPilotController
         if (run == null)
             return;
         CardModel[] remaining = screen._cards.Where(card => !screen._selectedCards.Contains(card)).ToArray();
+        if (screen._cardResults != null && screen._selectedCards.Count >= screen._prefs.MinSelect &&
+            RunPilotGame.CanClick(screen._confirmButton))
+        {
+            var summary = RunPilotAdapter.CaptureRun(run);
+            summary = summary with { Deck = summary.Deck.Concat(screen._selectedCards.Select(RunPilotAdapter.ToCard)).ToArray() };
+            var choice = CardPolicy.ChooseCardReward(summary, remaining.Select(RunPilotAdapter.ToCard).ToArray(), Codex);
+            if (choice.SelectedId == CardPolicy.SkipId)
+            {
+                if (TryMarkAction("simple-card-stop"))
+                    RunPilotGame.Click(screen._confirmButton);
+                return;
+            }
+            var next = RunPilotAdapter.FindCard(remaining, choice.SelectedId);
+            if (next != null && TryMarkAction($"simple-card:{choice.SelectedId}"))
+                RunPilotGame.ClickCard(screen, next);
+            return;
+        }
         CardModel? card = ChooseForPrompt(run, remaining, screen._prefs.Prompt.LocEntryKey, out string reason, allowGenericPlayValue: true);
         if (card == null)
         {
@@ -249,6 +302,8 @@ internal sealed partial class RunPilotController
 
     private void HandleChooseCardScreen(NChooseACardSelectionScreen screen)
     {
+        if (screen._completionSource.Task.IsCompleted)
+            return;
         SetStatus("card", "选择生成卡牌");
         RunState? run = RunPilotGame.Run;
         if (run == null)
@@ -278,6 +333,29 @@ internal sealed partial class RunPilotController
             return;
         }
         holder.EmitSignal(NCardHolder.SignalName.Pressed, holder);
+    }
+
+    private void HandleBundleScreen(RunState run, NChooseABundleSelectionScreen screen)
+    {
+        if (screen._completionSource.Task.IsCompleted)
+            return;
+        if (screen._bundlePreviewContainer.Visible)
+        {
+            if (TryMarkAction("bundle-confirm"))
+                RunPilotGame.Click(screen._previewConfirmButton);
+            return;
+        }
+        var summary = RunPilotAdapter.CaptureRun(run);
+        var best = screen._bundleRow.GetChildren().OfType<MegaCrit.Sts2.Core.Nodes.Cards.NCardBundle>()
+            .Select(b => (bundle: b, score: b.Bundle.Sum(c =>
+                CardPolicy.ScoreCard(summary, RunPilotAdapter.ToCard(c), Codex).Score - CardPolicy.SkipValue(summary))))
+            .OrderByDescending(item => item.score).FirstOrDefault();
+        if (best.bundle == null || !TryMarkAction("bundle-select"))
+            return;
+        if (screen._canSkip && best.score <= 0)
+            RunPilotGame.Click(screen._skipButton);
+        else
+            screen.OnBundleClicked(best.bundle);
     }
 
     private CardModel? ChooseForPrompt(

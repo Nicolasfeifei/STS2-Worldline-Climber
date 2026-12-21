@@ -108,7 +108,7 @@ internal sealed partial class UnattendedTestRunner
                     combatEnded: false, startedTurn: 0, finishedTurn: 0);
                 return RunCompletion.Passed;
             }
-            if (_request.ScenarioId is "RUNPILOT-ROOMS" or "RUNPILOT-BOSS")
+            if (_request.ScenarioId is "RUNPILOT-ROOMS" or "RUNPILOT-BOSS" or "RUNPILOT-DECISIONS")
             {
                 await CheckRunPilotRoomsAsync();
                 SetStage("passed");

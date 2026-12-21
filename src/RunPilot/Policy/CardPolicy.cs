@@ -6,6 +6,9 @@ public static class CardPolicy
 {
     public const string SkipId = "SKIP";
 
+    public static double SkipValue(RunStateSummary run) =>
+        48d + Math.Min(15d, Math.Max(0, run.Deck.Count - 18) * 1.1d) + Math.Max(0, run.Act - 1) * 2d;
+
     internal static bool Blocks(CardState card) => PolicyText.HasKeyword(card.Keywords, "BLOCK")
         || (DeckPolicy.IsBasic(card) && card.Type == CardType.Skill);
 
@@ -24,7 +27,7 @@ public static class CardPolicy
     {
         ArgumentNullException.ThrowIfNull(run);
         ArgumentNullException.ThrowIfNull(choices);
-        if (choices.Count == 0)
+        if (choices.Count == 0 && !allowSkip)
         {
             return new DecisionResult(
                 DecisionKind.CardReward,
@@ -38,8 +41,7 @@ public static class CardPolicy
         var evaluations = choices.Select(card => ScoreCard(run, card, codex)).ToList();
         if (allowSkip)
         {
-            var skipScore = 48d + Math.Min(15d, Math.Max(0, run.Deck.Count - 18) * 1.1d)
-                + Math.Max(0, run.Act - 1) * 2d;
+            var skipScore = SkipValue(run);
             evaluations.Add(new ChoiceEvaluation(SkipId, skipScore, "跳过：不增加卡组稀释，诅咒或低协同卡可跳过。"));
         }
 
