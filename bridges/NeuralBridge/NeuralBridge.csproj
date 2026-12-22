@@ -1,0 +1,23 @@
+<Project Sdk="Godot.NET.Sdk/4.5.1">
+  <PropertyGroup>
+    <CombatSolverRepositoryRoot>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)../..')</CombatSolverRepositoryRoot>
+    <TargetFramework>net9.0</TargetFramework>
+    <LangVersion>13.0</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+    <RootNamespace>NeuralBridge</RootNamespace>
+    <AssemblyName>NeuralBridge</AssemblyName>
+    <Version>1.0.0</Version>
+    <CopyModOnBuild>false</CopyModOnBuild>
+  </PropertyGroup>
+  <Import Project="../../local.props" Condition="Exists('../../local.props')" />
+  <ItemGroup>
+    <Reference Include="sts2" HintPath="$(Sts2DataDir)/sts2.dll" Private="false" />
+    <Reference Include="0Harmony" HintPath="$(Sts2DataDir)/0Harmony.dll" Private="false" />
+    <Reference Include="GodotSharp" HintPath="$(Sts2DataDir)/GodotSharp.dll" Private="false" />
+  </ItemGroup>
+  <Target Name="ValidateGameReferences" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="!Exists('$(Sts2DataDir)/sts2.dll')" Text="Missing STS2 game DLL: $(Sts2DataDir)/sts2.dll" />
+  </Target>
+</Project>

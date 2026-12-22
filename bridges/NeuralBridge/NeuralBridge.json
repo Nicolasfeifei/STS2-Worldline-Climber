@@ -1,0 +1,21 @@
+{
+  "id": "NeuralBridge",
+  "name": "SpireNet + CombatSolver 局外桥接",
+  "author": "Nicolasfeifei",
+  "description": "让 SpireAdvisor 仅执行非战斗决策，全部战斗与战斗内选牌交给 CombatSolver；配置与 RunPilot 面板共享。",
+  "version": "1.0.0",
+  "has_pck": false,
+  "has_dll": true,
+  "affects_gameplay": true,
+  "min_game_version": "0.115.0",
+  "dependencies": [
+    {
+      "id": "SpireAdvisor",
+      "min_version": "1.9.0"
+    },
+    {
+      "id": "CombatSolver",
+      "min_version": "1.3.2"
+    }
+  ]
+}

@@ -8,6 +8,14 @@ internal sealed record RunPilotSettings
     public bool MasterEnabled { get; init; }
     public bool AutoEnterRooms { get; init; }
     public bool PlayerChoosesEvents { get; init; }
+    public bool NeuralBridgeEnabled { get; init; }
+    public bool NeuralMapEnabled { get; init; } = true;
+    public bool NeuralRewardsEnabled { get; init; } = true;
+    public bool NeuralCardSelectionEnabled { get; init; } = true;
+    public bool NeuralShopEnabled { get; init; } = true;
+    public bool NeuralEventsEnabled { get; init; } = true;
+    public bool NeuralRestEnabled { get; init; } = true;
+    public bool NeuralTreasureEnabled { get; init; } = true;
     public double OverlayX { get; init; } = 16;
     public double OverlayY { get; init; } = 72;
     public bool WikiSyncEnabled { get; init; } = true;

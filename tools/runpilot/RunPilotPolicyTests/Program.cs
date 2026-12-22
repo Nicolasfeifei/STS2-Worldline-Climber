@@ -1,4 +1,5 @@
 using System.Text.Json;
+using NeuralBridge;
 using CombatSolver.RunPilot.Data;
 using CombatSolver.RunPilot.Policy;
 using EventOption = CombatSolver.RunPilot.Policy.EventOption;
@@ -67,6 +68,9 @@ var tests = new (string Name, Func<Task> Run)[]
     ("商店诅咒删牌可执行", () => Sync(TestShopRemoval)),
     ("商店遗物优先于普通删牌", () => Sync(TestShopRelicPriority)),
     ("嫩草持有者不购买药水", () => Sync(TestDelicateFrondShop)),
+    ("神经桥接强制战斗分流", () => Sync(TestNeuralCombatArbitration)),
+    ("神经桥接域独立开关", () => Sync(TestNeuralDomainSwitches)),
+    ("神经桥接规范化角色 ID", () => Sync(TestNeuralCharacterId)),
     ("Codex 缓存往返", TestCacheRoundTrip),
     ("Codex 坏缓存恢复", TestCorruptCache),
 };
@@ -585,6 +589,36 @@ static void TestDelicateFrondShop()
     DecisionResult decision = ShopPolicy.ChoosePurchase(run,
         [new ShopItem("POTION", ShopItemKind.Potion, 50)], goldReserve: 0);
     Equal(DecisionStatus.NoAction, decision.Status, "嫩草每场补满药水时不应再买普通药水");
+}
+
+static void TestNeuralCombatArbitration()
+{
+    NeuralFilterSettings settings = NeuralSettings();
+    True(!NeuralDecisionFilter.ShouldAllow("Combat", false, settings), "Combat 永远交给 CombatSolver");
+    True(!NeuralDecisionFilter.ShouldAllow("CardSelect", true, settings), "战斗内选牌也交给 CombatSolver");
+    True(NeuralDecisionFilter.ShouldAllow("CardSelect", false, settings), "非战斗选牌可由神经网络处理");
+}
+
+static void TestNeuralDomainSwitches()
+{
+    NeuralFilterSettings settings = NeuralSettings();
+    True(!NeuralDecisionFilter.ShouldAllow("Map", false, settings with { AutoEnterRooms = false }), "自动进房关闭时禁止神经网络选路");
+    True(!NeuralDecisionFilter.ShouldAllow("Event", false, settings with { PlayerChoosesEvents = true }), "玩家手动选事件时禁止神经网络点事件");
+    True(!NeuralDecisionFilter.ShouldAllow("Shop", false, settings with { NeuralShopEnabled = false }), "商店域可独立关闭");
+    True(!NeuralDecisionFilter.ShouldAllow("Rest", false, settings with { NeuralRestEnabled = false }), "篝火域可独立关闭");
+    True(!NeuralDecisionFilter.ShouldAllow("Treasure", false, settings with { NeuralTreasureEnabled = false }), "宝箱域可独立关闭");
+    True(!NeuralDecisionFilter.ShouldAllow("Reward", false, settings with { NeuralRewardsEnabled = false }), "卡奖域可独立关闭");
+    True(!NeuralDecisionFilter.ShouldAllow("Shop", false, settings with { NeuralBridgeEnabled = false }), "神经总控关闭时禁止 Advisor 动作");
+    True(!NeuralDecisionFilter.ShouldAllow("Shop", false, settings with { MasterEnabled = false }), "总开关关闭时禁止 Advisor 动作");
+}
+
+static NeuralFilterSettings NeuralSettings()
+    => new(true, true, true, false, true, true, true, true, true, true, true);
+
+static void TestNeuralCharacterId()
+{
+    Equal("IRONCLAD", NeuralCharacter.NormalizeId("CHARACTER.IRONCLAD"), "角色命名空间必须被移除");
+    Equal("SILENT", NeuralCharacter.NormalizeId("silent"), "普通角色 ID 应转为大写");
 }
 
 static CodexSnapshot Definitions(params CodexCardDefinition[] definitions)

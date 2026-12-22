@@ -37,6 +37,17 @@ Combat Solver 是面向《杀戮尖塔 2》单人模式（标准 / 恐惧 / 极�
 
 开发验证可运行 `dotnet run -c Release --project tools/runpilot/RunPilotPolicyTests`。关闭游戏后，在 `tools/testing/run-unattended-test.ps1` 中用 `-ScenarioId RUNPILOT-ROOMS` 检查宝箱、桥、佩尔和建筑师，用 `-ScenarioId RUNPILOT-BOSS` 检查 4 HP 进房。两项测试使用默认铁甲战士和种子，需指定本机游戏与 RitsuLib 路径，测试副本只加载本 Mod 和 RitsuLib。
 
+## SpireNet 局外神经网络桥接（1.4.0）
+
+本版新增独立 `NeuralBridge` Mod，将原版 SpireAdvisor 的局外决策与 CombatSolver 的战斗世界线求解器组合，不修改 SpireAdvisor 源码，也不修改其上游远程仓库。桥接层拦截 `SpireAdvisor.Game.AutoPlay.Tick`：`Combat` 以及战斗中的 `CardSelect` 永远交给 CombatSolver，其他决策按接口开关交给 SpireNet。
+
+- `Ctrl+F5`：神经网络总开关。关闭后回退到启发式 RunPilot；开启后由 SpireNet 负责局外决策。
+- 面板提供独立「神经选路 / 卡奖 / 选牌 / 商店 / 事件 / 篝火 / 宝箱」开关，原有 `Ctrl+F7` 总开关、`Ctrl+F8` 自动进房和 `Ctrl+F6` 玩家手动选事件继续生效。
+- 战斗与战斗内选牌没有神经网络开关，固定由 CombatSolver 接管，防止两套 AI 同时点击。
+- 服务状态显示在面板中。服务未响应时不自动启动第二套决策，而是暂停局外操作并明确提示，避免重复点击。
+- 当前桥接仅开放铁甲战士，防止缺少对应角色权重时误用。推理使用原版 SpireAdvisor 本地 Python 服务（默认 `127.0.0.1:47800`），无需训练，CPU 可运行。
+- 原版 SpireAdvisor、词表与 SpireNet 权重均从上游 Release 获取；桥接包不转存权重。安装时可指定独立 Python 与模型目录，支持全部放在 D 盘。
+
 ## 策略侧栏
 
 主界面顶栏提供三个独立策略侧栏，配置均自动保存：
