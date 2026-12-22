@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Text.Json.Nodes;
 using HarmonyLib;
 using Godot;
 using MegaCrit.Sts2.Core.Combat;
@@ -45,10 +46,13 @@ internal static class NeuralBridgeTick
         bool active = settings.MasterEnabled && settings.NeuralBridgeEnabled;
         autoPlay.GetType().GetProperty("Enabled")?.SetValue(autoPlay, active);
 
-        object? scan = loop.GetType().GetProperty("LastScan")?.GetValue(loop);
-        object? decision = GetMember(scan, "Decision");
-        string kind = GetMember(decision, "Kind")?.ToString() ?? string.Empty;
-        bool scanAvailable = scan != null && decision != null;
+        dynamic advisorLoop = loop;
+        dynamic? scan = advisorLoop.LastScan;
+        dynamic? decision = scan?.Decision;
+        if (decision == null)
+            decision = advisorLoop.AskDecision;
+        string kind = decision?.Kind.ToString() ?? string.Empty;
+        bool scanAvailable = decision != null;
 
         if (active && RunManager.Instance.DebugOnlyGetState() is { } run
             && !string.Equals(NeuralCharacter.NormalizeId(run.Players[0].Character.Id.Entry), "IRONCLAD", StringComparison.OrdinalIgnoreCase))
@@ -59,19 +63,38 @@ internal static class NeuralBridgeTick
         }
 
         bool allow = active && !paused && NeuralDecisionFilter.ShouldAllow(kind, CombatManager.Instance.IsInProgress, settings);
+        if (allow && scan == null && decision != null
+            && TryApplyCurrentDecision(advisorLoop, decision, kind))
+            return false;
         NeuralBridgeStatusWriter.Write(active, scanAvailable, kind);
         LogSignature($"{active}:{allow}:{kind}:{CombatManager.Instance.IsInProgress}");
         return allow;
     }
 
-    private static object? GetMember(object? instance, string name)
+    private static bool TryApplyCurrentDecision(dynamic loop, dynamic decision, string kind)
     {
-        if (instance == null)
-            return null;
-        const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
-        Type type = instance.GetType();
-        return type.GetProperty(name, flags)?.GetValue(instance)
-            ?? type.GetField(name, flags)?.GetValue(instance);
+        try
+        {
+            dynamic? reply = loop.AskReply;
+            JsonArray? actions = reply?["actions"] as JsonArray;
+            if (actions == null || actions.Count == 0)
+                return false;
+            int row = (int)actions[0]!["row"]!;
+            Type decisionType = decision.GetType();
+            Type assist = AccessTools.TypeByName("SpireAdvisor.Game.Assist");
+            MethodInfo? apply = AccessTools.Method(assist, "Apply", [decisionType, typeof(int)]);
+            if (apply == null)
+                return false;
+            apply.Invoke(null, [decision, row]);
+            loop.RequestImmediateScan();
+            LogSignature($"direct:{kind}:{row}");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            GD.PrintErr($"[NeuralBridge] Direct action fallback failed: {ex.GetType().Name}: {ex.Message}");
+            return false;
+        }
     }
 
     private static void LogSignature(string signature)
