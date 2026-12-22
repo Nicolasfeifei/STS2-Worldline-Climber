@@ -119,7 +119,13 @@ internal static class RunPilotGame
     }
 
     public static string CharacterId(RunState run)
-        => LocalContext.GetMe(run)?.Character.Id.Entry.ToUpperInvariant() ?? "UNKNOWN";
+    {
+        string entry = LocalContext.GetMe(run)?.Character.Id.Entry ?? string.Empty;
+        int separator = entry.LastIndexOf('.');
+        if (separator >= 0 && separator + 1 < entry.Length)
+            entry = entry[(separator + 1)..];
+        return entry.ToUpperInvariant();
+    }
 
     public static string CardId(CardModel card) => card.Id.Entry.ToUpperInvariant();
 

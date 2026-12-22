@@ -3,9 +3,23 @@ using Godot;
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Helpers;
 using MegaCrit.Sts2.Core.Nodes;
+using MegaCrit.Sts2.Core.Nodes.Rooms;
+using MegaCrit.Sts2.Core.Nodes.Screens.Map;
 using MegaCrit.Sts2.Core.Runs;
 
 namespace CombatSolver.RunPilot;
+
+internal enum NeuralDomain
+{
+    Bridge,
+    Map,
+    Rewards,
+    CardSelection,
+    Shop,
+    Events,
+    Rest,
+    Treasure,
+}
 
 internal sealed partial class RunPilotController : Node
 {
@@ -66,6 +80,25 @@ internal sealed partial class RunPilotController : Node
         Entry.Logger.Info($"[RunPilot] PLAYER_CHOOSES_EVENTS enabled={RunPilotSettingsStore.Current.PlayerChoosesEvents.ToString().ToLowerInvariant()}");
     }
 
+    public static void ToggleNeuralDomain(NeuralDomain domain)
+    {
+        RunPilotSettings settings = RunPilotSettingsStore.Current;
+        RunPilotSettings updated = domain switch
+        {
+            NeuralDomain.Bridge => settings with { NeuralBridgeEnabled = !settings.NeuralBridgeEnabled },
+            NeuralDomain.Map => settings with { NeuralMapEnabled = !settings.NeuralMapEnabled },
+            NeuralDomain.Rewards => settings with { NeuralRewardsEnabled = !settings.NeuralRewardsEnabled },
+            NeuralDomain.CardSelection => settings with { NeuralCardSelectionEnabled = !settings.NeuralCardSelectionEnabled },
+            NeuralDomain.Shop => settings with { NeuralShopEnabled = !settings.NeuralShopEnabled },
+            NeuralDomain.Events => settings with { NeuralEventsEnabled = !settings.NeuralEventsEnabled },
+            NeuralDomain.Rest => settings with { NeuralRestEnabled = !settings.NeuralRestEnabled },
+            NeuralDomain.Treasure => settings with { NeuralTreasureEnabled = !settings.NeuralTreasureEnabled },
+            _ => settings,
+        };
+        RunPilotSettingsStore.Update(updated);
+        Entry.Logger.Info($"[RunPilot] NEURAL_SWITCH domain={domain} enabled={RunPilotSettingsStore.Current.NeuralBridgeEnabled.ToString().ToLowerInvariant()}");
+    }
+
     public static void RequestWikiSync()
     {
         // The data service is attached by the run-pilot data layer. Keeping this entry point
@@ -106,6 +139,19 @@ internal sealed partial class RunPilotController : Node
         }
         if (!_combatSettingsApplied)
             ApplyCombatSettings();
+        if (settings.NeuralBridgeEnabled)
+        {
+            if (RunPilotGame.Screen is NMapScreen && (!settings.AutoEnterRooms || !settings.NeuralMapEnabled))
+                SetStatus("map_wait");
+            else if (RunPilotGame.Screen is NEventRoom && settings.PlayerChoosesEvents)
+                SetStatus("event_wait");
+            else
+            {
+                NeuralBridgeStatusReader.Refresh();
+                SetStatus(NeuralBridgeStatusReader.Code, NeuralBridgeStatusReader.Detail);
+            }
+            return;
+        }
         EnsureWikiForRun(run);
         RunRoomStepSafe();
     }

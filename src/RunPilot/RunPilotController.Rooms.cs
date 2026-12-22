@@ -6,6 +6,7 @@ using MegaCrit.Sts2.Core.Entities.RestSite;
 using MegaCrit.Sts2.Core.Events;
 using MegaCrit.Sts2.Core.Helpers;
 using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Models.Events;
 using MegaCrit.Sts2.Core.Nodes;
 using MegaCrit.Sts2.Core.Nodes.Rooms;
 using MegaCrit.Sts2.Core.Nodes.Screens;
@@ -24,6 +25,8 @@ internal sealed partial class RunPilotController
     private string _shopContextKey = string.Empty;
     private bool _shopCompleted;
     private bool _shopPurchasePending;
+    private int _shopCardsBought;
+    private readonly HashSet<uint> _failedShopEntries = [];
 
     private void RunOneRoomStep()
     {
@@ -52,6 +55,9 @@ internal sealed partial class RunPilotController
                 return;
             case NSimpleCardSelectScreen simple:
                 HandleSimpleCardScreen(simple);
+                return;
+            case NChooseABundleSelectionScreen bundles:
+                HandleBundleScreen(run, bundles);
                 return;
             case NChooseACardSelectionScreen choose:
                 HandleChooseCardScreen(choose);
@@ -161,6 +167,8 @@ internal sealed partial class RunPilotController
             _shopContextKey = key;
             _shopCompleted = false;
             _shopPurchasePending = false;
+            _shopCardsBought = 0;
+            _failedShopEntries.Clear();
         }
         SetStatus("shop");
         if (!_shopCompleted)
@@ -196,7 +204,9 @@ internal sealed partial class RunPilotController
         }
 
         RunStateSummary summary = RunPilotAdapter.CaptureRun(run);
-        DecisionResult decision = ShopPolicy.ChoosePurchase(summary, RunPilotAdapter.ShopItems(inventory), Codex);
+        var stock = RunPilotAdapter.ShopItems(inventory)
+            .Where(i => i.EntryId is not uint id || !_failedShopEntries.Contains(id)).ToArray();
+        DecisionResult decision = ShopPolicy.ChoosePurchase(summary, stock, Codex, cardsBought: _shopCardsBought);
         if (decision.Status == DecisionStatus.NoAction)
         {
             _shopCompleted = true;
@@ -209,7 +219,7 @@ internal sealed partial class RunPilotController
             SetStatus("manual", decision.Summary);
             return;
         }
-        MerchantEntry? entry = RunPilotAdapter.FindShopEntry(inventory, decision.SelectedId);
+        MerchantEntry? entry = RunPilotAdapter.FindShopEntry(inventory, decision.SelectedId, decision.ShopEntryId);
         if (entry == null)
         {
             SetStatus("manual", "商品库存已经变化");
@@ -221,18 +231,19 @@ internal sealed partial class RunPilotController
             if (!TryMarkAction($"shop-remove:{entry.Id}"))
                 return;
             Task<bool> purchase = RunManager.Instance.MerchantSynchronizer.PurchaseLocalEntry(entry);
-            StartShopPurchase(purchase, "shop-card-removal");
+            StartShopPurchase(purchase, "shop-card-removal", entry);
             SetStatus("card", decision.TargetId == null ? "选择要删除的牌" : $"删牌目标 {decision.TargetId}");
             return;
         }
 
         if (!TryMarkAction($"shop-buy:{decision.SelectedId}:{entry.Cost}", 1400))
             return;
+        Entry.Logger.Info($"[RunPilot] SHOP gold={summary.Gold} relics={stock.Count(i => i.Kind == ShopItemKind.Relic)} {decision.Summary}");
         Task<bool> standardPurchase = RunManager.Instance.MerchantSynchronizer.PurchaseLocalEntry(entry);
-        StartShopPurchase(standardPurchase, $"shop-buy:{decision.SelectedId}");
+        StartShopPurchase(standardPurchase, $"shop-buy:{decision.SelectedId}", entry);
     }
 
-    private void StartShopPurchase(Task<bool> purchase, string operation)
+    private void StartShopPurchase(Task<bool> purchase, string operation, MerchantEntry entry)
     {
         _shopPurchasePending = true;
         TaskHelper.RunSafely(CompletePurchaseAsync());
@@ -245,13 +256,22 @@ internal sealed partial class RunPilotController
                 SolverDispatcher.Post(() =>
                 {
                     _shopPurchasePending = false;
+                    if (!bought && entry.Id is uint id)
+                        _failedShopEntries.Add(id);
+                    if (bought && entry is MerchantCardEntry)
+                        _shopCardsBought++;
                     Entry.Logger.Info($"[RunPilot] SHOP_PURCHASE_RESULT operation={operation} success={bought.ToString().ToLowerInvariant()}");
                 });
             }
             catch (Exception ex)
             {
                 Entry.Logger.Error($"[RunPilot] SHOP_PURCHASE_ERROR operation={operation} type={ex.GetType().Name} message={ex.Message}");
-                SolverDispatcher.Post(() => _shopPurchasePending = false);
+                SolverDispatcher.Post(() =>
+                {
+                    _shopPurchasePending = false;
+                    if (entry.Id is uint id)
+                        _failedShopEntries.Add(id);
+                });
             }
         }
     }
@@ -278,6 +298,11 @@ internal sealed partial class RunPilotController
         }
         SetStatus("event", eventModel.Id.Entry);
         IReadOnlyList<NativeEventOption> nativeOptions = eventModel.CurrentOptions;
+        if (eventModel is TheArchitect && (nativeOptions.Count == 0 || nativeOptions.Any(o => o.WasChosen)))
+        {
+            SetStatus("waiting", "等待建筑师动画");
+            return;
+        }
         var candidates = nativeOptions.Select((option, index) => (option, index))
             .Where(pair => !pair.option.IsLocked)
             .Where(pair => pair.option.WillKillPlayer?.Invoke(RunPilotGame.Me!) != true)
@@ -290,7 +315,35 @@ internal sealed partial class RunPilotController
 
         int selectedIndex = -1;
         string summary;
-        if (eventModel is AncientEventModel && candidates.All(pair => pair.option.Relic != null))
+        if (eventModel is TheFutureOfPotions future)
+        {
+            var potions = RunPilotGame.Me!.Potions.Take(3).ToArray();
+            if (potions.Length != nativeOptions.Count || future._cardTypes == null ||
+                potions.Any(p => !future._cardTypes.ContainsKey(p)))
+            {
+                SetStatus("waiting", "等待药水选项");
+                return;
+            }
+            var offers = candidates.Select(pair =>
+            {
+                var potion = potions[pair.index];
+                return new PotionTrade(pair.index, potion.Id.Entry, future._cardTypes[potion] switch
+                {
+                    MegaCrit.Sts2.Core.Entities.Cards.CardType.Attack => CardType.Attack,
+                    MegaCrit.Sts2.Core.Entities.Cards.CardType.Power => CardType.Power,
+                    _ => CardType.Skill
+                }, potion.Rarity switch
+                {
+                    MegaCrit.Sts2.Core.Entities.Potions.PotionRarity.Rare or MegaCrit.Sts2.Core.Entities.Potions.PotionRarity.Event => CardRarity.Rare,
+                    MegaCrit.Sts2.Core.Entities.Potions.PotionRarity.Uncommon => CardRarity.Uncommon,
+                    _ => CardRarity.Common
+                });
+            });
+            var trade = PotionTradePolicy.Choose(RunPilotAdapter.CaptureRun(run), offers);
+            selectedIndex = trade.Index;
+            summary = $"Potion[{trade.Index}] {trade.Potion} -> {trade.Rarity} {trade.Type}";
+        }
+        else if (eventModel is AncientEventModel && candidates.All(pair => pair.option.Relic != null))
         {
             RelicState[] relics = candidates.Select(pair => RunPilotAdapter.ToRelic(
                 pair.option.Relic!, eventModel.Id.Entry)).ToArray();
@@ -306,7 +359,15 @@ internal sealed partial class RunPilotController
             PolicyEventOption[] options = candidates.Select(pair =>
             {
                 string rawId = pair.option.TextKey;
-                string id = ShortOptionId(rawId);
+                string id = eventModel is TheArchitect ? rawId : ShortOptionId(rawId);
+                if (eventModel is SlipperyBridge bridge)
+                {
+                    return new PolicyEventOption(id,
+                        EstimatedHpLoss: id.StartsWith("HOLD_ON_", StringComparison.Ordinal)
+                            ? bridge.DynamicVars["HpLoss"].IntValue : null,
+                        RemovalTarget: id == "OVERCOME" && bridge._randomCardToLose is { } target
+                            ? RunPilotAdapter.ToCard(target) : null);
+                }
                 string? pageId = OptionPageId(rawId);
                 bool leave = id.Contains("LEAVE", StringComparison.OrdinalIgnoreCase)
                     || id.Contains("EXIT", StringComparison.OrdinalIgnoreCase)
@@ -318,9 +379,11 @@ internal sealed partial class RunPilotController
                 RunPilotAdapter.CaptureRun(run), eventModel.Id.Entry, options, Codex);
             summary = decision.Summary;
             if (decision.Status == DecisionStatus.Execute && decision.SelectedId != null)
-                selectedIndex = candidates.Where(pair => ShortOptionId(pair.option.TextKey) == decision.SelectedId)
-                    .Select(pair => (int?)pair.index)
-                    .FirstOrDefault() ?? -1;
+            {
+                int position = Array.FindIndex(options, option => option.Id == decision.SelectedId);
+                if (position >= 0)
+                    selectedIndex = candidates[position].index;
+            }
             else if (decision.Status == DecisionStatus.RequiresHuman)
             {
                 SetStatus("manual", summary);
@@ -333,6 +396,22 @@ internal sealed partial class RunPilotController
             return;
         }
         NativeEventOption selected = nativeOptions[selectedIndex];
+        if (eventModel is TheArchitect or SlipperyBridge or TheFutureOfPotions)
+        {
+            var button = NEventRoom.Instance?.Layout?.OptionButtons
+                .FirstOrDefault(b => ReferenceEquals(b.Option, selected) && b.Index == selectedIndex);
+            if (selected.WasChosen || !RunPilotGame.CanClick(button))
+            {
+                SetStatus("waiting", "等待事件按钮就绪");
+                return;
+            }
+            if (TryMarkAction($"event:{eventModel.Id.Entry}:{selected.TextKey}", 900))
+            {
+                Entry.Logger.Info($"[RunPilot] EVENT_DECISION {summary}");
+                RunPilotGame.Click(button);
+            }
+            return;
+        }
         if (!TryMarkAction($"event:{eventModel.Id.Entry}:{selectedIndex}:{selected.TextKey}", 1200))
             return;
         Entry.Logger.Info($"[RunPilot] EVENT_DECISION {summary}");
@@ -376,6 +455,21 @@ internal sealed partial class RunPilotController
     private void HandleTreasureRoom(RunState run, NTreasureRoom room)
     {
         SetStatus("treasure");
+        if (!room._isRelicCollectionOpen)
+        {
+            if (room._proceedButtonState == NTreasureRoom.ProceedButtonState.Proceed)
+            {
+                if (RunPilotGame.CanClick(room.ProceedButton) && TryMarkAction("treasure-proceed"))
+                    RunPilotNativeActions.Proceed(room);
+            }
+            else if (RunPilotGame.CanClick(room._chestButton)
+                && room._chestButton.MouseFilter != Godot.Control.MouseFilterEnum.Ignore
+                && TryMarkAction("treasure-open", 1400))
+                RunPilotNativeActions.OpenChest(room);
+            return;
+        }
+
+        // CurrentRelics can be populated before InitializeRelics creates the UI holders.
         IReadOnlyList<RelicModel>? relics = RunManager.Instance.TreasureRoomRelicSynchronizer.CurrentRelics;
         if (relics is { Count: > 0 })
         {
@@ -390,20 +484,11 @@ internal sealed partial class RunPilotController
                 SetStatus("manual", "宝箱遗物已经变化");
                 return;
             }
-            if (TryMarkAction($"treasure-pick:{decision.SelectedId}", 1200))
-                RunPilotNativeActions.PickTreasureRelic(index);
-            return;
-        }
-        if (RunPilotGame.CanClick(room._chestButton))
-        {
-            if (TryMarkAction("treasure-open", 1400))
-                RunPilotNativeActions.OpenChest(room);
-            return;
-        }
-        if (RunPilotGame.CanClick(room.ProceedButton))
-        {
-            if (TryMarkAction("treasure-proceed"))
-                RunPilotNativeActions.Proceed(room);
+            var holder = room._relicCollection.HoldersInUse.FirstOrDefault(h => h.Index == index);
+            if (holder != null && RunPilotGame.CanClick(holder)
+                && holder.MouseFilter != Godot.Control.MouseFilterEnum.Ignore
+                && TryMarkAction($"treasure-pick:{decision.SelectedId}", 1200))
+                RunPilotGame.Click(holder);
             return;
         }
         SetStatus("waiting", "等待宝箱动画");

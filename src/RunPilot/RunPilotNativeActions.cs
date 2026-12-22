@@ -23,6 +23,7 @@ internal static class RunPilotNativeActions
         => RunPilotGame.Descendants<NRewardButton>(screen)
             .Concat(screen._rewardButtons.OfType<NRewardButton>())
             .Distinct()
+            .Where(button => button.Reward is not CardReward || !screen._skippedRewardButtons.Contains(button))
             .OrderBy(button => button.Reward is SpecialCardReward ? 0 : 1)
             .ThenBy(button => button.GlobalPosition.Y)
             .ThenBy(button => button.GlobalPosition.X)
@@ -119,9 +120,6 @@ internal static class RunPilotNativeActions
     }
 
     public static bool OpenChest(NTreasureRoom room) => RunPilotGame.Click(room._chestButton);
-
-    public static void PickTreasureRelic(int index)
-        => RunManager.Instance.TreasureRoomRelicSynchronizer.PickRelicLocally(index);
 
     public static bool Proceed(IRoomWithProceedButton room) => RunPilotGame.ClickProceed(room);
 

@@ -23,6 +23,15 @@ public static class EventPolicy
                 []);
         }
 
+        if (eventId == "SLIPPERY_BRIDGE")
+            return ChooseBridge(run, options);
+
+        // Even the final PROCEED is a regular WinRun option (IsProceed == false).
+        if (eventId == "THE_ARCHITECT" && options.Count == 1 &&
+            (options[0].Id == "PROCEED" || options[0].Id.StartsWith("THE_ARCHITECT.dialogue.", StringComparison.Ordinal)))
+            return new(DecisionKind.Event, DecisionStatus.Execute, options[0].Id,
+                $"建筑师对话 {options[0].Id}", 0d, []);
+
         var rows = codex?.Global?.Events.Rows
             .Where(row => string.Equals(row.EventId, eventId, StringComparison.OrdinalIgnoreCase))
             .ToArray() ?? [];
@@ -119,6 +128,25 @@ public static class EventPolicy
             $"事件 {eventId} 选择 {best.Id}：{best.Reason}",
             best.Score,
             PolicyText.Rank(evaluations));
+    }
+
+    private static DecisionResult ChooseBridge(RunStateSummary run, IReadOnlyList<EventOption> options)
+    {
+        var drop = options.FirstOrDefault(o => o.Id == "OVERCOME");
+        var hold = options.FirstOrDefault(o => o.Id.StartsWith("HOLD_ON_", StringComparison.Ordinal));
+        if (drop?.RemovalTarget is not { } target || !target.Removable)
+            return new(DecisionKind.Event, DecisionStatus.RequiresHuman, null, "无法确认桥上将失去的牌。", 0d, []);
+
+        // The game rolls one card each time. Hold costs 3, 4, 5 ... HP and never guarantees a Strike.
+        bool expendable = DeckPolicy.IsExpendable(target);
+        int reserve = Math.Max(10, (int)Math.Ceiling(run.MaxHp * 0.25));
+        bool betterTarget = run.Deck.Any(c => c.Removable && DeckPolicy.IsExpendable(c));
+        bool reroll = !expendable && betterTarget && hold?.EstimatedHpLoss is > 0 and <= 6
+            && run.CurrentHp - hold.EstimatedHpLoss.Value >= reserve;
+        string choice = reroll ? hold!.Id : drop.Id;
+        string reason = reroll ? $"保留 {target.Id}，支付 {hold!.EstimatedHpLoss} HP 换牌"
+            : expendable ? $"移除 {target.Id}" : $"没有合适的换牌机会或血量不足，移除 {target.Id}";
+        return new(DecisionKind.Event, DecisionStatus.Execute, choice, reason, 0d, [], target.SelectionId);
     }
 
     private static string ShortId(string id)

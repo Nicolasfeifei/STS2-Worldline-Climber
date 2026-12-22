@@ -6,6 +6,19 @@ public static class CardPolicy
 {
     public const string SkipId = "SKIP";
 
+    public static double SkipValue(RunStateSummary run) =>
+        48d + Math.Min(15d, Math.Max(0, run.Deck.Count - 18) * 1.1d) + Math.Max(0, run.Act - 1) * 2d;
+
+    internal static bool Blocks(CardState card) => PolicyText.HasKeyword(card.Keywords, "BLOCK")
+        || (DeckPolicy.IsBasic(card) && card.Type == CardType.Skill);
+
+    // CardsVar also counts generated, discarded and exhausted cards, so it is not a draw flag.
+    internal static bool DrawsCards(CardState card) => PolicyText.HasKeyword(card.Keywords, "DRAW")
+        || card.Id is "POMMEL_STRIKE" or "SHRUG_IT_OFF" or "OFFERING" or "BATTLE_TRANCE" or "BURNING_PACT"
+            or "BACKFLIP" or "ACROBATICS" or "ADRENALINE" or "DAGGER_THROW" or "ESCAPE_PLAN"
+            or "SKIM" or "COOLHEADED" or "OVERCLOCK" or "SWEEPING_BEAM" or "FINESSE" or "FLASH_OF_STEEL"
+            or "MASTER_OF_STRATEGY" or "THINKING_AHEAD" or "NEUROSURGE" or "GLIMMER";
+
     public static DecisionResult ChooseCardReward(
         RunStateSummary run,
         IReadOnlyList<CardState> choices,
@@ -14,7 +27,7 @@ public static class CardPolicy
     {
         ArgumentNullException.ThrowIfNull(run);
         ArgumentNullException.ThrowIfNull(choices);
-        if (choices.Count == 0)
+        if (choices.Count == 0 && !allowSkip)
         {
             return new DecisionResult(
                 DecisionKind.CardReward,
@@ -28,7 +41,7 @@ public static class CardPolicy
         var evaluations = choices.Select(card => ScoreCard(run, card, codex)).ToList();
         if (allowSkip)
         {
-            var skipScore = 48d + Math.Max(0, run.Deck.Count - 20) * 1.1d;
+            var skipScore = SkipValue(run);
             evaluations.Add(new ChoiceEvaluation(SkipId, skipScore, "跳过：不增加卡组稀释，诅咒或低协同卡可跳过。"));
         }
 
@@ -98,7 +111,19 @@ public static class CardPolicy
         var duplicateCount = run.Deck.Count(owned => string.Equals(owned.Id, card.Id, StringComparison.OrdinalIgnoreCase));
         var duplicatePenalty = duplicateCount * (card.Rarity == CardRarity.Rare ? 2d : 4d);
         score -= duplicatePenalty;
-        score -= Math.Max(0, run.Deck.Count - 26) * 0.7d;
+        double role = 0;
+        if (card.Type == CardType.Attack && run.Act == 1 &&
+            playable.Count(c => c.Type == CardType.Attack && c.Rarity != CardRarity.Starter) < 2)
+            role += 10d;
+        if (Blocks(card) && playable.Count(Blocks) * 4 < total)
+            role += 9d;
+        if (DrawsCards(card))
+            role += playable.Count(DrawsCards) * 6 < total ? 10d : 3d;
+        if (card.Cost >= 2 && playable.Count(c => c.Cost >= 2) * 3 >= total)
+            role -= 8d;
+        if (card.Type == CardType.Power && duplicateCount > 0)
+            role -= 8d;
+        score += role;
 
         var ownedKeywords = run.Deck.SelectMany(owned => owned.Keywords)
             .Concat(run.Relics.SelectMany(relic => relic.Keywords))
@@ -126,7 +151,7 @@ public static class CardPolicy
         score += synergy;
         var (community, sampleSize) = CommunityAdjustment(run.Character, card, codex);
         score += community;
-        var reason = $"类型/费用基础与卡组需求 {needAdjustment:0.##}，关键词协同 {synergy:0.##}，" +
+        var reason = $"卡组需求 {needAdjustment:0.##}，输出、格挡、过牌与费用修正 {role:0.##}，关键词协同 {synergy:0.##}，" +
                      $"重复惩罚 {duplicatePenalty:0.##}，社区弱修正 {community:0.##}（n={sampleSize}）。";
         return new ChoiceEvaluation(card.SelectionId, score, reason, community);
     }

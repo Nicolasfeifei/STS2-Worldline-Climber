@@ -39,6 +39,7 @@ internal static class RunPilotAdapter
         string id = RunPilotGame.CardId(card);
         string[] keywords = card.Keywords.Select(keyword => keyword.ToString().ToUpperInvariant())
             .Concat(card.Tags.Select(tag => tag.ToString().ToUpperInvariant()))
+            .Concat(card.GainsBlock ? ["BLOCK"] : Array.Empty<string>())
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToArray();
         return new CardState(
@@ -62,10 +63,25 @@ internal static class RunPilotAdapter
                 MegaCrit.Sts2.Core.Entities.Cards.CardRarity.None => PolicyCardRarity.Unknown,
                 _ => PolicyCardRarity.Special,
             },
-            card.EnergyCost.CostsX ? -1 : card.EnergyCost.Canonical,
+            card.EnergyCost.CostsX ? -1 : card.EnergyCost.GetWithModifiers(CostModifiers.None),
             keywords,
             card.IsUpgraded,
-            $"{id}#{RuntimeHelpers.GetHashCode(card):X8}");
+            $"{id}#{RuntimeHelpers.GetHashCode(card):X8}",
+            card.IsRemovable,
+            card.Enchantment != null,
+            card.IsUpgradable);
+    }
+
+    public static EnchantCandidate EnchantTarget(CardModel card)
+    {
+        int Value(string key) => card.DynamicVars.TryGetValue(key, out var value) ? value.IntValue : 0;
+        bool conditional = card.DynamicVars.Keys.Any(k => k.StartsWith("Per", StringComparison.Ordinal)
+            || k.Contains("PerVulnerable", StringComparison.Ordinal)) ||
+            card.Id.Entry is "BODY_SLAM" or "ENTRENCH" or "DOUBLE_TAP" or "CATALYST" or "LIMIT_BREAK"
+                or "REFLEX" or "TACTICIAN" or "IMPATIENCE" or "EXPERTISE" or "SECOND_WIND";
+        return new(ToCard(card), Value("Damage"), Value("HitCount"), Value("Block"),
+            card.TargetType == TargetType.AllEnemies, card.TargetType == TargetType.AnyEnemy,
+            conditional, Value("HpLoss"), Value("Energy"));
     }
 
     public static RelicState ToRelic(RelicModel relic, string? ancientId = null)
@@ -136,7 +152,7 @@ internal static class RunPilotAdapter
                 ShopItemKind.Card,
                 entry.Cost,
                 ToCard(card),
-                IsAvailable: entry.IsStocked));
+                IsAvailable: entry.IsStocked, EntryId: entry.Id));
         }
         foreach (MerchantRelicEntry entry in inventory.RelicEntries)
         {
@@ -147,7 +163,7 @@ internal static class RunPilotAdapter
                 ShopItemKind.Relic,
                 entry.Cost,
                 Relic: ToRelic(relic),
-                IsAvailable: entry.IsStocked));
+                IsAvailable: entry.IsStocked, EntryId: entry.Id));
         }
         foreach (MerchantPotionEntry entry in inventory.PotionEntries)
         {
@@ -158,7 +174,7 @@ internal static class RunPilotAdapter
                 ShopItemKind.Potion,
                 entry.Cost,
                 Keywords: [potion.Usage.ToString().ToUpperInvariant(), potion.Rarity.ToString().ToUpperInvariant()],
-                IsAvailable: entry.IsStocked));
+                IsAvailable: entry.IsStocked, EntryId: entry.Id));
         }
         if (inventory.CardRemovalEntry is { } removal)
         {
@@ -166,15 +182,17 @@ internal static class RunPilotAdapter
                 "CARD_REMOVAL",
                 ShopItemKind.CardRemoval,
                 removal.Cost,
-                IsAvailable: removal.IsStocked));
+                IsAvailable: removal.IsStocked, EntryId: removal.Id));
         }
         return result;
     }
 
-    public static MerchantEntry? FindShopEntry(MerchantInventory inventory, string selectedId)
+    public static MerchantEntry? FindShopEntry(MerchantInventory inventory, string selectedId, uint? entryId)
     {
         foreach (MerchantEntry entry in inventory.AllEntries)
         {
+            if (entry.Id != entryId || !entry.IsStocked || !entry.EnoughGold)
+                continue;
             string? id = entry switch
             {
                 MerchantCardEntry card when card.CreationResult?.Card is { } model => RunPilotGame.CardId(model),

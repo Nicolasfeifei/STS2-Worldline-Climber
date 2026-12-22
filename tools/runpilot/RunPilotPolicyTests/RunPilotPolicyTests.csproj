@@ -11,5 +11,9 @@
              Link="Policy/%(RecursiveDir)%(Filename)%(Extension)" />
     <Compile Include="$(CombatSolverRepositoryRoot)src/RunPilot/Data/**/*.cs"
              Link="Data/%(RecursiveDir)%(Filename)%(Extension)" />
+    <Compile Include="$(CombatSolverRepositoryRoot)bridges/NeuralBridge/NeuralDecisionFilter.cs"
+             Link="NeuralBridge/NeuralDecisionFilter.cs" />
+    <Compile Include="$(CombatSolverRepositoryRoot)bridges/NeuralBridge/NeuralCharacter.cs"
+             Link="NeuralBridge/NeuralCharacter.cs" />
   </ItemGroup>
 </Project>

@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Text.Json;
 using CombatSolver.RunPilot;
 using CombatSolver.RunPilot.UI;
 using Godot;
@@ -31,6 +32,37 @@ internal sealed partial class UnattendedTestRunner
             SolverSettings.ApplyForTesting(runner.ApplyRecordedCheckpointPolicy(_settingsBeforeTest));
         }
 
+        private async Task AssertNeuralBridgeActivationAsync()
+        {
+            RunPilotController.ToggleNeuralDomain(NeuralDomain.Bridge);
+            try
+            {
+                bool activated = false;
+                string path = ProjectSettings.GlobalizePath("user://neural_bridge_status.json");
+                DateTimeOffset deadline = DateTimeOffset.UtcNow.AddSeconds(4);
+                for (int frame = 0; frame < 600 && !activated && DateTimeOffset.UtcNow < deadline; frame++)
+                {
+                    await runner._host.ToSignal(runner._host.GetTree(), SceneTree.SignalName.ProcessFrame);
+                    if (!File.Exists(path))
+                        continue;
+                    using FileStream stream = new(path, FileMode.Open, System.IO.FileAccess.Read, FileShare.ReadWrite);
+                    using JsonDocument document = JsonDocument.Parse(stream);
+                    activated = document.RootElement.TryGetProperty("active", out JsonElement active)
+                        && active.ValueKind == JsonValueKind.True;
+                }
+                if (!activated)
+                {
+                    string evidence = File.Exists(path) ? File.ReadAllText(path) : "<status file missing>";
+                    throw new InvalidOperationException($"NeuralBridge did not activate SpireAdvisor through its AutoPlay patch. status={evidence}");
+                }
+                runner._completedChecks.Add("NeuralBridge:AutoPlayPatchLoaded:SettingsActive");
+            }
+            finally
+            {
+                RunPilotController.ToggleNeuralDomain(NeuralDomain.Bridge);
+            }
+        }
+
         public async Task<ExecutionOutcome> ExecuteAsync(ScenarioContext scenario)
         {
             UnattendedTestRequest request = runner._request;
@@ -61,6 +93,7 @@ internal sealed partial class UnattendedTestRunner
                     || !SolverSettings.Current.AutoEnableFullAuto
                     || SolverSettings.Current.AcceptableBattleHpLoss != 0)
                     throw new InvalidOperationException("RunPilot master switch did not configure zero-HP-loss full auto.");
+                await AssertNeuralBridgeActivationAsync();
                 RunPilotController.ToggleMaster();
                 if (RunPilotSettingsStore.Current.MasterEnabled || SolverSettings.Current.AutoEnableFullAuto)
                     throw new InvalidOperationException("RunPilot master switch did not disable full auto.");

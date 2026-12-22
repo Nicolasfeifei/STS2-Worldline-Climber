@@ -258,7 +258,11 @@ public sealed class CodexDataStore : IDisposable
             throw new ArgumentException("A character is required.", nameof(character));
         }
 
-        var normalized = character.Trim().ToLowerInvariant();
+        var normalized = character.Trim();
+        int separator = normalized.LastIndexOf('.');
+        if (separator >= 0 && separator + 1 < normalized.Length)
+            normalized = normalized[(separator + 1)..];
+        normalized = normalized.ToLowerInvariant();
         var chars = normalized.Select(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-' ? c : '_').ToArray();
         return new string(chars);
     }

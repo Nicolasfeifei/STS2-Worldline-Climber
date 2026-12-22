@@ -97,12 +97,15 @@ public static class RoutePlanner
                 plan.Score,
                 plan.Summary))
             .ToArray();
-        var status = best.HasFatalRisk ? DecisionStatus.RequiresHuman : DecisionStatus.Execute;
+        // Fixed per-act damage estimates are for ranking. They cannot predict a lethal fight.
+        bool stop = run.CurrentHp <= 0 || (best.HasFatalRisk && best.Forecasts.Any(f => !f.IsHeuristic));
+        var status = stop ? DecisionStatus.RequiresHuman : DecisionStatus.Execute;
         return new DecisionResult(
             DecisionKind.Route,
             status,
             status == DecisionStatus.Execute ? best.FirstNodeId : null,
-            best.Summary + (best.HasFatalRisk ? "；所有路线均有致命风险，需人工确认" : "；仅执行第一节点"),
+            best.Summary + (stop ? "；有致命风险，需人工确认" :
+                best.HasFatalRisk ? "；粗估风险较高，继续最优可行路线" : "；仅执行第一节点"),
             best.Score,
             evaluations,
             Route: best);

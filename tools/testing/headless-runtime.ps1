@@ -198,7 +198,8 @@ function Get-HeadlessSnapshotPlan(
     [string]$CombatSolverDll,
     [string]$CombatSolverManifest,
     [string]$RitsuRoot,
-    [string]$RitsuManifest
+    [string]$RitsuManifest,
+    [switch]$IsolateMods
 ) {
     # Every payload is bound, including other mods and non-DLL mod assets. No
     # hardlinks/junctions: a build in another worktree must not mutate this image.
@@ -224,6 +225,10 @@ function Get-HeadlessSnapshotPlan(
             throw "Cannot freeze a game tree containing a reparse point: $($item.FullName)"
         }
         $relative = [IO.Path]::GetRelativePath($Context.SourceGameRoot, $item.FullName)
+        # Room tests load only the solver and its pinned RitsuLib, added below.
+        if ($IsolateMods -and $relative -match '^mods[\\/]') {
+            continue
+        }
         if (Test-HeadlessExcludedSnapshotPath $relative $item.PSIsContainer) {
             continue
         }

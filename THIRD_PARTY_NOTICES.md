@@ -43,3 +43,7 @@ At the time the permission above was granted, the Random Foreseer repository did
 The optional RunPilot Wiki synchronization reads anonymous public metrics from Spire Codex (https://spire-codex.com/developers). It does not upload run, account, or player data. Spire Codex is developed by its respective contributors; extracted game data and game assets remain subject to Mega Crit's rights and the Codex API terms (https://github.com/ptrlrd/spire-codex/blob/main/API_TERMS.md). No Spire Codex source code is bundled in Combat Solver.
 
 RitsuLib is a separate runtime dependency developed by OLC and distributed under the MIT License (https://github.com/BAKAOLC/STS2-RitsuLib). A combined archive that includes RitsuLib must also retain its own LICENSE file.
+
+## SpireAdvisor and SpireNet
+
+The optional NeuralBridge integration uses the unmodified SpireAdvisor mod and local inference service developed by YuuLuo (https://github.com/YuuLuo/spire-advisor), together with separately downloaded SpireNet checkpoints (https://github.com/YuuLuo/spirenet). The bridge does not copy SpireAdvisor source code or redistribute its checkpoints. SpireAdvisor is distributed under the MIT License; checkpoint terms and source notices should be reviewed from the upstream Releases before any redistribution.
