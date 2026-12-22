@@ -16,7 +16,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <EnableDynamicLoading>true</EnableDynamicLoading>
     <RootNamespace>CombatSolver</RootNamespace>
-    <Version>1.4.0</Version>
+    <Version>1.4.1</Version>
     <EnablePerformanceRecording Condition="'$(EnablePerformanceRecording)' == ''">false</EnablePerformanceRecording>
     <DefineConstants Condition="'$(EnablePerformanceRecording)' == 'true'">$(DefineConstants);ENABLE_PERFORMANCE_RECORDING</DefineConstants>
     <DefineConstants Condition="'$(VerifyHistoryCounters)' == 'true'">$(DefineConstants);VERIFY_HISTORY_COUNTERS</DefineConstants>
@@ -39,6 +39,7 @@
 
   <ItemGroup>
     <Compile Remove="tools/**/*.cs" />
+    <Compile Remove="bridges/**/*.cs" />
     <Compile Remove="outputs/**/*.cs" />
     <Compile Remove=".local/**/*.cs" />
     <EmbeddedResource Include="src/UI/English.json" LogicalName="CombatSolver.UI.English.json" />

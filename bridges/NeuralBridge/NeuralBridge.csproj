@@ -8,7 +8,7 @@
     <EnableDynamicLoading>true</EnableDynamicLoading>
     <RootNamespace>NeuralBridge</RootNamespace>
     <AssemblyName>NeuralBridge</AssemblyName>
-    <Version>1.0.2</Version>
+    <Version>1.0.3</Version>
     <CopyModOnBuild>false</CopyModOnBuild>
   </PropertyGroup>
   <Import Project="../../local.props" Condition="Exists('../../local.props')" />

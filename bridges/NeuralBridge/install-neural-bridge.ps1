@@ -131,7 +131,7 @@ try {
         status = "installed"
         gameVersion = $release.version
         advisorVersion = "1.9.0"
-        bridgeVersion = "1.0.2"
+        bridgeVersion = "1.0.3"
         combatSolverVersion = "1.4.0"
         weightSha256 = $WeightSha
         modelsDir = $ModelsDir
