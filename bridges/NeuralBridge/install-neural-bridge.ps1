@@ -9,8 +9,14 @@ param(
 $ErrorActionPreference = "Stop"
 $AdvisorUrl = "https://github.com/YuuLuo/spire-advisor/releases/download/v1.9.0/SpireAdvisor-v1.9.0-STS2-v0.115.0.zip"
 $AdvisorSha = "535f0d13cb6ba81ae1c970c23f01cdf7ad34c0d748e78d99faf06423a000e9c9"
-$WeightUrl = "https://github.com/YuuLuo/spirenet/releases/download/v2.2/IRONCLAD-s49r4-h18-v97070-ema.pt"
-$WeightSha = "c79ee4cafc1fa5939378eabb4855670184c4fb885fea640bbd6e367475a60222"
+$Weights = @(
+    @{ Name = "IRONCLAD-s49r4-h18-v97070-ema.pt"; Url = "https://github.com/YuuLuo/spirenet/releases/download/v2.2/IRONCLAD-s49r4-h18-v97070-ema.pt"; Sha = "c79ee4cafc1fa5939378eabb4855670184c4fb885fea640bbd6e367475a60222" },
+    @{ Name = "DEFECT-s48d12-h15-v104813-ema.pt"; Url = "https://github.com/YuuLuo/spirenet/releases/download/v2.2/DEFECT-s48d12-h15-v104813-ema.pt"; Sha = "7ccd0b179b1835032d69410c169a5781e6501cc06481e1cb747172b28cf1225f" },
+    @{ Name = "FOOL-s44fr4-h15-v255133-ema.pt"; Url = "https://github.com/YuuLuo/spirenet/releases/download/v2.2/FOOL-s44fr4-h15-v255133-ema.pt"; Sha = "579f2cad5bc2076ba39a35d7050fe924ad33d67e2e74370f56037322ac9d52c0" },
+    @{ Name = "NECROBINDER-s50r4-h12-v107696-ema.pt"; Url = "https://github.com/YuuLuo/spirenet/releases/download/v2.2/NECROBINDER-s50r4-h12-v107696-ema.pt"; Sha = "db5b4ef330d0ef63f8ec53ec2eb7ad482ee8f5698b85a9b84c4bf5827fd02b6b" },
+    @{ Name = "REGENT-s58r4-h15-v64618-ema.pt"; Url = "https://github.com/YuuLuo/spirenet/releases/download/v2.2/REGENT-s58r4-h15-v64618-ema.pt"; Sha = "d8a02d6ed8370731739ac248924414367459fa8af1c27417aafcd4839eafd2b7" },
+    @{ Name = "SILENT-s59r4-h18-v244774-ema.pt"; Url = "https://github.com/YuuLuo/spirenet/releases/download/v2.2/SILENT-s59r4-h18-v244774-ema.pt"; Sha = "a9637cc156e593df3516bb838cb0419f587d638efc31b201f68efeeb9175c96c" }
+)
 $PackageRoot = $PSScriptRoot
 
 function Get-Sha256([string]$Path) {
@@ -75,9 +81,11 @@ try {
     Copy-Item -LiteralPath (Join-Path $PackageRoot "NeuralBridge") -Destination (Join-Path $mods "NeuralBridge") -Recurse
     Copy-Item -LiteralPath (Join-Path $PackageRoot "STS2-RitsuLib") -Destination (Join-Path $mods "STS2-RitsuLib") -Recurse
 
-    $weightTarget = Join-Path $ModelsDir "IRONCLAD-s49r4-h18-v97070-ema.pt"
-    if (-not (Test-Path -LiteralPath $weightTarget) -or (Get-Sha256 $weightTarget) -ne $WeightSha) {
-        Download-Verified $WeightUrl $weightTarget $WeightSha
+    foreach ($weight in $Weights) {
+        $weightTarget = Join-Path $ModelsDir $weight.Name
+        if (-not (Test-Path -LiteralPath $weightTarget) -or (Get-Sha256 $weightTarget) -ne $weight.Sha) {
+            Download-Verified $weight.Url $weightTarget $weight.Sha
+        }
     }
 
     $configPath = Join-Path $mods "SpireAdvisor\SpireAdvisor.config.json"
@@ -88,6 +96,7 @@ try {
     }
     $config.server_python = Join-Path $PythonHome "py311\python.exe"
     $config.models_dir = $ModelsDir
+    $config.selected_model = "auto"
     $config.server_host = "127.0.0.1"
     $config.server_port = 47800
     $config.auto_manage_server = $true
@@ -123,7 +132,7 @@ try {
     $env:SPIREADVISOR_VENV = Join-Path $PythonHome "venv"
     $arguments = @(
         "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ('"' + $serverScript + '"'),
-        "-Ckpt", ('"' + $weightTarget + '"'), "-Device", "cpu", "-ParentPid", "0"
+        "-Model", "auto", "-ModelsDir", ('"' + $ModelsDir + '"'), "-Device", "cpu", "-ParentPid", "0"
     )
     Start-Process -FilePath (Get-Command pwsh).Source -ArgumentList $arguments -WindowStyle Normal
 
@@ -131,9 +140,9 @@ try {
         status = "installed"
         gameVersion = $release.version
         advisorVersion = "1.9.0"
-        bridgeVersion = "1.0.3"
-        combatSolverVersion = "1.4.0"
-        weightSha256 = $WeightSha
+        bridgeVersion = "1.0.4"
+        combatSolverVersion = "1.4.1"
+        weightSha256 = @($Weights | ForEach-Object { $_.Sha })
         modelsDir = $ModelsDir
         pythonHome = $PythonHome
         backup = $backup

@@ -54,12 +54,15 @@ internal static class NeuralBridgeTick
         string kind = decision?.Kind.ToString() ?? string.Empty;
         bool scanAvailable = decision != null;
 
-        if (active && RunManager.Instance.DebugOnlyGetState() is { } run
-            && !string.Equals(NeuralCharacter.NormalizeId(run.Players[0].Character.Id.Entry), "IRONCLAD", StringComparison.OrdinalIgnoreCase))
+        if (active && RunManager.Instance.DebugOnlyGetState() is { } run)
         {
-            NeuralBridgeStatusWriter.Write(active: false, scanAvailable, "UNSUPPORTED_CHARACTER");
-            LogSignature($"unsupported:{run.Players[0].Character.Id.Entry}");
-            return false;
+            string character = NeuralCharacter.NormalizeId(run.Players[0].Character.Id.Entry);
+            if (character is not ("IRONCLAD" or "SILENT" or "DEFECT" or "REGENT" or "NECROBINDER" or "FOOL"))
+            {
+                NeuralBridgeStatusWriter.Write(active: false, scanAvailable, "UNSUPPORTED_CHARACTER");
+                LogSignature($"unsupported:{character}");
+                return false;
+            }
         }
 
         bool allow = active && !paused && NeuralDecisionFilter.ShouldAllow(kind, CombatManager.Instance.IsInProgress, settings);
