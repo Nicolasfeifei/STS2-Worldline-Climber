@@ -46,8 +46,8 @@ internal static class NeuralBridgeTick
         autoPlay.GetType().GetProperty("Enabled")?.SetValue(autoPlay, active);
 
         object? scan = loop.GetType().GetProperty("LastScan")?.GetValue(loop);
-        object? decision = scan?.GetType().GetProperty("Decision")?.GetValue(scan);
-        string kind = decision?.GetType().GetProperty("Kind")?.GetValue(decision)?.ToString() ?? string.Empty;
+        object? decision = GetMember(scan, "Decision");
+        string kind = GetMember(decision, "Kind")?.ToString() ?? string.Empty;
         bool scanAvailable = scan != null && decision != null;
 
         if (active && RunManager.Instance.DebugOnlyGetState() is { } run
@@ -62,6 +62,16 @@ internal static class NeuralBridgeTick
         NeuralBridgeStatusWriter.Write(active, scanAvailable, kind);
         LogSignature($"{active}:{allow}:{kind}:{CombatManager.Instance.IsInProgress}");
         return allow;
+    }
+
+    private static object? GetMember(object? instance, string name)
+    {
+        if (instance == null)
+            return null;
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+        Type type = instance.GetType();
+        return type.GetProperty(name, flags)?.GetValue(instance)
+            ?? type.GetField(name, flags)?.GetValue(instance);
     }
 
     private static void LogSignature(string signature)
